@@ -24,6 +24,7 @@ import argparse
 import json
 import multiprocessing as mp
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import cv2
@@ -41,7 +42,7 @@ from .models.dent import STORE
 
 FAILURES = ("spaghetti", "detach", "collapse", "shift", "under_extrusion")   # 5 -> same net shape as v3
 KINDS = ("ok",) + FAILURES
-KIND_WEIGHTS = dict(spaghetti=2.0, detach=1.5, collapse=0.5, shift=0.5, under_extrusion=0.5)
+KIND_WEIGHTS = dict(spaghetti=2.0, detach=1.5, collapse=0.9, shift=0.9, under_extrusion=0.9)
 REAL_PARTS = ("data/real/gcode/overhang.yaml", "data/real/gcode/tower.yaml")
 CAMERA = "data/real/camera_fit.npz"
 CHANGE_MM = 0.1
@@ -51,8 +52,8 @@ M = 1e-3
 def default_config(**kw):
     cfg = dict(parts=default_parts(), real_parts=list(REAL_PARTS), p_real_part=0.4, shapes=160, p_shape=0.5,
                p_fail=0.55, kind_weights=KIND_WEIGHTS, since_layers=(1, 25), gap_layers=(1, 20),
-               p_scene_change=0.08, p_empty=0.04, p_head_away=0.15, max_dim_mm=45.0, calib=CAMERA, seed=0,
-               val_every=10)
+               p_scene_change=0.08, p_empty=0.04, p_head_away=0.35, p_bed_low=0.12, crop_jitter_px=(15, (-50, 15)),
+               blur_sigma=(0.2, 0.7), cool_wb=True, max_dim_mm=45.0, calib=CAMERA, seed=0, val_every=10)
     cfg.update(kw)
     return cfg
 
@@ -167,13 +168,25 @@ def head_xml(hx, hy, nz, rng):
 
 def head_asset(rng):
     w = np.clip(rng.uniform(0.85, 1.0) * np.array([0.95, 0.98, 1.0]), 0, 1)
-    return f'<material name="headwhite" rgba="{V._f(w)} 1" emission="{rng.uniform(0.35, 0.75):.3g}" specular="0.3"/>'
+    w = w * rng.uniform(0.6, 0.9)
+    return f'<material name="headwhite" rgba="{V._f(w)} 1" emission="{rng.uniform(0.0, 0.3):.3g}" specular="0.3"/>'
 
 
 def plate_edge_xml(plate_z):
     """The steel sheet under the textured surface: its edge shows as a bright band near the camera."""
     return (f'<geom type="box" size="{V._f([V.BED_MM / 2 * M, V.BED_MM / 2 * M, 1.0 * M])}" '
             f'pos="{V._f([V.BED_MM / 2 * M, V.BED_MM / 2 * M, (plate_z - 2.0) * M])}" rgba="0.78 0.8 0.83 1"/>')
+
+
+def chamber_xml(rng, nz):
+    """What shows behind a lowered bed in the recordings: a white tag on the back wall and dark frame pillars."""
+    tag = (f'<geom type="box" size="{V._f(np.array((rng.uniform(3, 6), 0.5, rng.uniform(15, 30))) * M)}" '
+           f'pos="{V._f(np.array((rng.uniform(40, 220), 297, nz + rng.uniform(-50, 10))) * M)}" '
+           f'rgba="{V._f(np.clip(rng.uniform(0.75, 0.95) * np.array([1, 0.93, 0.9]), 0, 1))} 1"/>')
+    pil = "".join(f'<geom type="box" size="{V._f(np.array((rng.uniform(4, 10), rng.uniform(4, 10), 200)) * M)}" '
+                  f'pos="{V._f(np.array((rng.uniform(-20, 280), rng.uniform(250, 292), nz)) * M)}" '
+                  f'rgba="{V._f([rng.uniform(0.03, 0.1)] * 3)} 1"/>' for _ in range(int(rng.integers(0, 3))))
+    return tag + pil
 
 
 def real_look(rng, cam, head_xy, plate_z):
@@ -184,9 +197,9 @@ def real_look(rng, cam, head_xy, plate_z):
     else:
         fname = list(FILAMENTS)[rng.integers(len(FILAMENTS))]
         fil = _jitter_rgb(FILAMENTS[fname], rng)
-    if rng.random() < 0.85:                                           # textured PEI as recorded
-        b = rng.uniform(0.8, 1.15)
-        p1 = tuple(np.clip(np.array([0.40, 0.39, 0.37]) * b * rng.uniform(0.93, 1.07, 3), 0, 1))   # base (texture rgb1)
+    if rng.random() < 0.92:                                           # textured PEI as recorded
+        b = rng.uniform(0.7, 1.1)
+        p1 = tuple(np.clip(np.array([0.33, 0.345, 0.37]) * b * rng.uniform(0.93, 1.07, 3), 0, 1))   # base (texture rgb1)
         p2 = tuple(np.clip(np.array([0.85, 0.80, 0.68]) * b, 0, 1))                                 # sparkle dots (markrgb)
         spec, pname = float(rng.uniform(0.25, 0.7)), "textured_pei_real"
     else:
@@ -198,13 +211,13 @@ def real_look(rng, cam, head_xy, plate_z):
     lights = [led] + [dict(pos=(float(rng.uniform(0, 256)), float(rng.uniform(0, 256)), nz + float(rng.uniform(60, 200))),
                            target=(128.0, 128.0, nz - 10.0), diffuse=float(rng.uniform(0.1, 0.35)),
                            specular=0.05, spot=True, shadow=False) for _ in range(int(rng.integers(0, 3)))]
-    gch = float(rng.uniform(0.09, 0.17))
-    extra = plate_edge_xml(plate_z) + ("" if head_xy is None else head_xml(head_xy[0], head_xy[1], nz, rng))
+    gch = float(rng.uniform(0.2, 0.38))                              # blue-grey back wall
+    extra = plate_edge_xml(plate_z) + chamber_xml(rng, nz) + ("" if head_xy is None else head_xml(head_xy[0], head_xy[1], nz, rng))
     look = V.Look(filament_rgb=fil, filament_specular=float(rng.uniform(0.2, 0.6)),
                   filament_shininess=float(rng.uniform(0.3, 0.8)), plate_rgb1=p1, plate_rgb2=p2,
                   plate_specular=spec, plate_random=float(rng.uniform(0.12, 0.3)),
                   plate_texrepeat=float(rng.uniform(1.0, 3.0)), plate_shininess=float(rng.uniform(0.2, 0.6)),
-                  chamber_rgb=(gch, gch, gch * 1.05), ambient=float(rng.uniform(0.3, 0.5)),
+                  chamber_rgb=(gch * 0.88, gch * 0.95, gch * 1.08), ambient=float(rng.uniform(0.3, 0.5)),
                   headlight=float(rng.uniform(0.05, 0.25)), lights=lights, toolhead_xy=None, extra_xml=extra, extra_asset=head_asset(rng))
     return look, dict(filament=fname, plate=pname)
 
@@ -284,8 +297,8 @@ def head_position(rng, xy, bounds, cfg):
     return (float(xy[0] + rng.uniform(bounds[0] - 3, bounds[2] + 3)), float(xy[1] + rng.uniform(bounds[1] - 3, bounds[3] + 3)))
 
 
-def crop_view(rgb):
-    x0, y0 = PART_C[0] - PART_SIDE // 2, PART_C[1] - PART_SIDE // 2
+def crop_view(rgb, off=(0, 0)):
+    x0, y0 = PART_C[0] - PART_SIDE // 2 + off[0], PART_C[1] - PART_SIDE // 2 + off[1]
     c = rgb[max(y0, 0):y0 + PART_SIDE, x0:x0 + PART_SIDE]
     return cv2.resize(c, (STORE, STORE), interpolation=cv2.INTER_AREA)
 
@@ -324,6 +337,9 @@ def make_sample(i, cfg):
     bounds = stack_bounds(nominal)
     bulge = float(rng.uniform(0.02, 0.08))
     drop = float(rng.uniform(0.0, 0.4))
+    bed_low = kind == "ok" and rng.random() < cfg.get("p_bed_low", 0)   # start / end of print: bed far down
+    if bed_low:
+        drop = float(rng.uniform(15, 150))
     top_z = nominal[k - 1].z if k > 0 else 0.0
     head = head_position(rng, xy, bounds, cfg)
     look, look_lab = real_look(rng, cam, head, V.plate_z_mm(cam, top_z, drop))
@@ -355,15 +371,18 @@ def make_sample(i, cfg):
     look_p = V.Look(**{**look.__dict__, "extra_xml": look_p.extra_xml, "lights": look.lights})
     prev, _, _ = render(cam, look_p, pr.meshes(kp, nozzle_local, bulge), xy, yaw, p_top, p_drop)
 
-    m = crop_view(mask)
+    jx, jy = cfg.get("crop_jitter_px", (0, 0))
+    jy = (-jy, jy) if np.isscalar(jy) else jy                         # recordings: the plate sits lower in the crop
+    off = (int(rng.integers(-jx, jx + 1)), int(rng.integers(jy[0], jy[1] + 1)))   # covers the leftover camera-fit error
+    m = crop_view(mask, off)
     m = (m > 64).astype(np.uint8) * 255
     label = dict(id=f"{i:06d}", split="val" if cfg["val_every"] and i % cfg["val_every"] == 0 else "train",
                  part=part.name, kind=kind, layer=k, layers_total=n, prev_layer=kp, failure_started_layer=
-                 None if kind == "ok" else int(pr.k0), scene_change=bool(scene_change),
+                 None if kind == "ok" else int(pr.k0), scene_change=bool(scene_change), bed_low=bool(bed_low),
                  head_away=bool(np.hypot(head[0] - xy[0], head[1] - xy[1]) > 30), change_px=int((m > 0).sum()),
                  visible=bool(kind != "ok" and (m > 0).sum() >= 15), look=look_lab, part_xy_mm=[round(v, 2) for v in xy],
                  yaw_deg=round(yaw, 1))
-    return crop_view(prev), crop_view(cur), m, label
+    return crop_view(prev, off), crop_view(cur, off), m, label
 
 
 def _write(i, cfg, out):
@@ -373,10 +392,14 @@ def _write(i, cfg, out):
     prev, cur, mask, label = make_sample(i, cfg)
     rng = np.random.default_rng([cfg["seed"], i, 7])
     ph0 = V.Photometric.sample(rng)
+    if cfg.get("cool_wb"):                                            # the recordings are slightly blue, never pink
+        ph0 = replace(ph0, wb=(float(rng.uniform(0.9, 1.04)), float(rng.uniform(0.95, 1.05)), float(rng.uniform(0.98, 1.12))))
     ph1 = ph0.perturbed(rng)
     imgs = []
     for rgb, ph in ((prev, ph0), (cur, ph1)):
         x = ph.apply(rgb, rng, jpeg=False)
+        if cfg.get("blur_sigma") and rng.random() < 0.5:              # phone/stream softness of the recordings
+            x = cv2.GaussianBlur(x, (0, 0), float(rng.uniform(*cfg["blur_sigma"])))
         if rng.random() < 0.7:                                        # stream / screen-recording resolution
             s = rng.uniform(0.45, 0.85)
             x = cv2.resize(cv2.resize(x, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), (STORE, STORE))

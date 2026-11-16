@@ -1,0 +1,163 @@
+"""Recovery benchmark on the simulated P1S: a person dents or pokes a container mid-print; what happens
+to the finished part under each policy?
+
+Each case: part, pause layer, change ('dent X Y DEPTH' / 'poke X Y' / 'none'). Policies:
+- ignore   resume as planned, whatever happened
+- scrap    stop whenever the measurement says something changed
+- agent    the rules decider: resume if the part still works, correct (new G-code for the rest) if
+           the correction works, else stop
+
+Measurement: 'truth' gives the agent the exact change (upper bound); 'camera' uses the side-view dent
+detector on the rendered before/after frames (kind, wall, position) with the true depth typed in, as
+on the real printer. The finished part is checked against its function spec on the shape actually
+printed (recovery/geometry/spec.py: closed walls, no leak between layers, capacity).
+
+    python -m recovery.eval.dent_bench --n 40 --measure truth camera --out results/dent_bench
+"""
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+
+from ..agent import ActionGate, AutoApprover, PrinterTools, RuleDecider, run_agent
+from ..agent.loop import DentTest
+from ..agent.measure import ScriptedMeasure, SideViewMeasure
+from ..agent.rehearse import PlannedPauseSim
+from ..geometry.spec import check
+from ..parts import get_part
+
+PARTS = ("parts/print/water-tray/water-tray.yaml", "parts/cup.yaml", "parts/mug.yaml")
+POLICIES = ("ignore", "scrap", "agent")
+DEPTHS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
+
+
+class Fixed:
+    def __init__(self, policy):
+        self.policy, self.name = policy, policy
+
+    def decide(self, situation, options):
+        ids = {o["id"] for o in options}
+        go_on = "resume" if "resume" in ids else "continue"
+        if self.policy == "ignore":
+            return dict(action=go_on, reason="ignore", source=self.name)
+        changed = situation["observation"].get("described") or ""
+        seen = any(w in changed.split("->")[-1] for w in ("dent", "poke"))
+        return dict(action="stop" if seen else go_on, reason="scrap on any change", source=self.name)
+
+
+def cases(n, seed=0):
+    rng = np.random.default_rng(seed)
+    out = []
+    for i in range(n):
+        path = PARTS[i % len(PARTS)]
+        p = get_part(path)
+        nom = p.layers()
+        base = int(round((p.spec.get("container") or {}).get("base_h", 1.0) / p.layer_h))
+        pause = int(rng.integers(max(base + 6, int(0.3 * len(nom))), int(0.75 * len(nom))))
+        r = rng.random()
+        th = rng.uniform(0, 2 * np.pi)
+        x, y = 100 * np.cos(th), 100 * np.sin(th)               # nearest outer wall in that direction
+        lay = nom[pause - 1].region
+        cx, cy = lay.centroid.x, lay.centroid.y
+        x, y = cx + x, cy + y
+        if r < 0.1:
+            change = "none"
+        elif r < 0.25:
+            change = f"poke {x:.1f} {y:.1f}"
+        else:
+            change = f"dent {x:.1f} {y:.1f} {DEPTHS[rng.integers(len(DEPTHS))]:g}"
+        out.append(dict(id=i, part=path, pause=pause, change=change))
+    return out
+
+
+def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
+    p = get_part(c["part"])
+    nom = p.layers()
+    pr = PlannedPauseSim(nom, None, seed=c["id"], pause_at=c["pause"])
+    tools = PrinterTools(pr, p)
+    if measure == "truth":
+        m = ScriptedMeasure(c["change"])
+    else:
+        depth = float(c["change"].split()[3]) if c["change"].startswith("dent") else 1.5
+        m = SideViewMeasure(dent_ckpt, depth=lambda wall, x, y: depth)
+    applied = {}
+    test = DentTest(person=lambda: applied.setdefault("new", pr.user_change(c["change"])), measure=m)
+    dec = RuleDecider() if policy == "agent" else Fixed(policy)
+    gate = ActionGate(tools, AutoApprover(), log=lambda *a: None)
+    t0 = time.time()
+    res = run_agent(tools, dec, gate, out_dir=str(out_dir), dent_test=test, monitor=False, log=lambda *a: None)
+    actions = [e["action"] for e in res["events"]]
+    described = res["events"][0]["situation"]["observation"].get("described") if res["events"] else None
+    if pr.cancelled:
+        outcome, ok = "scrapped", False
+    else:
+        truth = check(pr.printed, nom, p.spec, p.layer_h)
+        ok = bool(truth.ok)
+        outcome = "works" if ok else "defective"
+    return dict(c, policy=policy, measure=measure, actions=actions, described=described, outcome=outcome,
+                layers_done=int(pr.n_done), layers_total=len(nom), secs=round(time.time() - t0, 1))
+
+
+def summarise(rows):
+    """Per measure and policy: works / scrapped / defective, and rescues (agent works where ignore did not)."""
+    out = {}
+    by = {(r["measure"], r["policy"], r["id"]): r for r in rows}
+    for meas in sorted({r["measure"] for r in rows}):
+        s = {}
+        for pol in POLICIES:
+            rs = [r for r in rows if r["measure"] == meas and r["policy"] == pol]
+            if rs:
+                s[pol] = {k: sum(r["outcome"] == k for r in rs) for k in ("works", "scrapped", "defective")} | dict(n=len(rs))
+        ids = sorted({r["id"] for r in rows if r["measure"] == meas})
+        bad = [i for i in ids if (meas, "ignore", i) in by and by[(meas, "ignore", i)]["outcome"] != "works"]
+        s["ignore_fails"] = len(bad)
+        s["agent_rescues"] = sum(by.get((meas, "agent", i), {}).get("outcome") == "works" for i in bad)
+        good = [i for i in ids if (meas, "ignore", i) in by and by[(meas, "ignore", i)]["outcome"] == "works"]
+        s["agent_breaks_or_scraps_good"] = sum(by.get((meas, "agent", i), {}).get("outcome") != "works" for i in good)
+        s["scrap_scraps_good"] = sum(by.get((meas, "scrap", i), {}).get("outcome") != "works" for i in good)
+        out[meas] = s
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--n", type=int, default=45)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--measure", nargs="+", default=["truth", "camera"], choices=["truth", "camera"])
+    ap.add_argument("--dent-model", default="runs/dent")
+    ap.add_argument("--out", default="results/dent_bench")
+    a = ap.parse_args(argv)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    rows_path = out / "rows.jsonl"
+    done = set()
+    rows = []
+    if rows_path.exists():
+        rows = [json.loads(l) for l in rows_path.read_text().splitlines() if l.strip()]
+        done = {(r["id"], r["policy"], r["measure"]) for r in rows}
+    cs = cases(a.n, a.seed)
+    (out / "cases.json").write_text(json.dumps(cs, indent=1))
+    with rows_path.open("a") as f:
+        for c in cs:
+            for meas in a.measure:
+                for pol in POLICIES:
+                    if (c["id"], pol, meas) in done:
+                        continue
+                    try:
+                        r = run_case(c, pol, meas, out / "runs" / f"{c['id']:03d}_{meas}_{pol}", a.dent_model)
+                    except Exception as e:                       # keep going; the row records the error
+                        r = dict(c, policy=pol, measure=meas, outcome="error", error=f"{type(e).__name__}: {e}")
+                    rows.append(r)
+                    f.write(json.dumps(r) + "\n")
+                    f.flush()
+                    print(f"{c['id']:3d} {Path(c['part']).stem:10s} L{c['pause']:<3d} {c['change']:24s} "
+                          f"{meas:6s} {pol:6s} -> {r.get('actions')} {r['outcome']}", flush=True)
+    summ = summarise(rows)
+    (out / "summary.json").write_text(json.dumps(summ, indent=1))
+    print(json.dumps(summ, indent=1))
+
+
+if __name__ == "__main__":
+    main()
