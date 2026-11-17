@@ -23,7 +23,7 @@ import numpy as np
 
 from ..agent import ActionGate, AutoApprover, PrinterTools, RuleDecider, run_agent
 from ..agent.loop import DentTest
-from ..agent.measure import ScriptedMeasure, SideViewMeasure
+from ..agent.measure import FitSideViewMeasure, ScriptedMeasure, SideViewMeasure
 from ..agent.rehearse import PlannedPauseSim
 from ..geometry.spec import check
 from ..parts import get_part
@@ -81,7 +81,8 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
         m = ScriptedMeasure(c["change"])
     else:
         depth = float(c["change"].split()[3]) if c["change"].startswith("dent") else 1.5
-        m = SideViewMeasure(dent_ckpt, depth=lambda wall, x, y: depth)
+        M = FitSideViewMeasure if measure == "fit" else SideViewMeasure
+        m = M(dent_ckpt, depth=lambda wall, x, y: depth)
     applied = {}
     test = DentTest(person=lambda: applied.setdefault("new", pr.user_change(c["change"])), measure=m)
     dec = RuleDecider() if policy == "agent" else Fixed(policy)
@@ -104,6 +105,10 @@ def summarise(rows):
     """Per measure and policy: works / scrapped / defective, and rescues (agent works where ignore did not)."""
     out = {}
     by = {(r["measure"], r["policy"], r["id"]): r for r in rows}
+    for r in rows:
+        if r["policy"] == "ignore":
+            for meas in {q["measure"] for q in rows}:
+                by.setdefault((meas, "ignore", r["id"]), r)
     for meas in sorted({r["measure"] for r in rows}):
         s = {}
         for pol in POLICIES:
@@ -111,6 +116,8 @@ def summarise(rows):
             if rs:
                 s[pol] = {k: sum(r["outcome"] == k for r in rs) for k in ("works", "scrapped", "defective")} | dict(n=len(rs))
         ids = sorted({r["id"] for r in rows if r["measure"] == meas})
+        s.setdefault("ignore", {k: sum(by[(meas, "ignore", i)]["outcome"] == k for i in ids if (meas, "ignore", i) in by)
+                                for k in ("works", "scrapped", "defective")})
         bad = [i for i in ids if (meas, "ignore", i) in by and by[(meas, "ignore", i)]["outcome"] != "works"]
         s["ignore_fails"] = len(bad)
         s["agent_rescues"] = sum(by.get((meas, "agent", i), {}).get("outcome") == "works" for i in bad)
@@ -125,7 +132,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=45)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--measure", nargs="+", default=["truth", "camera"], choices=["truth", "camera"])
+    ap.add_argument("--measure", nargs="+", default=["truth", "camera"], choices=["truth", "camera", "fit"])
+    ap.add_argument("--policies", nargs="+", default=list(POLICIES), choices=list(POLICIES))
+    ap.add_argument("--ids", type=int, nargs="*", help="only these case ids")
     ap.add_argument("--dent-model", default="runs/dent")
     ap.add_argument("--out", default="results/dent_bench")
     a = ap.parse_args(argv)
@@ -141,8 +150,10 @@ def main(argv=None):
     (out / "cases.json").write_text(json.dumps(cs, indent=1))
     with rows_path.open("a") as f:
         for c in cs:
+            if a.ids and c["id"] not in a.ids:
+                continue
             for meas in a.measure:
-                for pol in POLICIES:
+                for pol in a.policies:
                     if (c["id"], pol, meas) in done:
                         continue
                     try:

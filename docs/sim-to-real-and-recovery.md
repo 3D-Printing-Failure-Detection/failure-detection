@@ -53,3 +53,13 @@ no leak between layers, capacity).
 Video: `videos/sim_recovery_dent.mp4` (`videos/make_recovery_video.py`): 3 mm dent in the tray, resume
 as planned (leaks, 2.3 ml) vs the agent's new G-code (holds water, 5.2 ml), camera view and a cut
 through the wall layer by layer.
+
+## Update: fixes for the weak parts
+
+- **Real alarm:** score only the print area (the guide box), not the whole crop; the real Bambu
+  toolhead was causing the false alarms. v5: AUC 0.89 -> 0.93, test videos right 2/5 -> 4/5
+  (`recovery/real_fewshot.py`, `scores(..., region="box")`). SUCCESS still false-alarms.
+- **Dent measurement:** `FitSideViewMeasure` (`--measure fit`) renders candidate dents and pokes
+  and picks the one matching the before/after camera difference. Recovery benchmark, agent:
+  97 -> 129 of 150 parts work (exact measurement: 134). Optimistic, since sim frames and fit
+  renders come from the same renderer.

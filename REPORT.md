@@ -7,9 +7,9 @@ Branch `real-video-sim`. Short version first, details below.
 | Question | Answer | Verdict |
 |---|---|---|
 | Does a model trained only on simulation recognise real failures? | Frame by frame, mostly yes: AUC **0.89** on 5 real test videos (was 0.36 before matching the sim) | **good** |
-| Is it good enough to raise the alarm on its own? | Not yet: **2 of 5** test videos come out right; it still needs 2 real videos to set its threshold | **not there yet** |
+| Is it good enough to raise the alarm on its own? | Better: scoring only the print area (not the toolhead) gives AUC **0.93** and **4 of 5** test videos right (was 2/5); one good print still false-alarms, and the threshold still comes from 2 real videos | **ok, not finished** |
 | Can the agent save a damaged print by changing the G-code? | In sim, yes: with an exact measurement of the dent, **134/150** parts work (ignore: 70/150), none ruined | **good** |
-| ...when the camera has to measure the dent? | **97/150** work: better than ignoring (70), but the camera places dents 1-2 mm off, and the walls are only 1.2-2 mm thick | **ok, clear next step** |
+| ...when the camera has to measure the dent? | **129/150** work (was 97) after fitting rendered dents to the camera frame; 6 finish defective, 2 good parts lost | **good (in sim)** |
 | Recovery on the real printer? | Not tested (no network access to the printer; the real recordings are spaghetti/detach, which can't be saved anyway) | **open** |
 
 ## 1. The real data
@@ -85,6 +85,32 @@ What it means:
 - **Five test videos is a small test.** One video flipping changes the alarm count by 20 %; treat
   AUC differences under ~0.03 as noise.
 
+### Fix: score the print, not the toolhead
+
+Looking at the false alarms, the hot pixels were on the real toolhead (the label and front of the
+Bambu head), which the sim draws as a plain box. Scoring only the area where the print is
+(rows 35-80 %, columns 30-70 % of the crop, the same box the model gets as a guide) fixes most of them.
+Same weights, same threshold rule (from the 2 training videos):
+
+| Test video | v5, whole crop | **v5, print area** |
+|---|---|---|
+| SFAIL (fail) | caught +4 s | **caught +4 s** |
+| SFAIL2 (fail) | alarm ~2 min early | **caught +4 s** |
+| SUCCESS (ok) | false alarm | false alarm |
+| SUCCESS2 (ok, tower) | false alarm | **no alarm ✓** |
+| SUCCESS3 (ok, tower) | no alarm ✓ | **no alarm ✓** |
+| correct | 2/5 | **4/5** |
+| frame AUC | 0.89 | **0.93** |
+
+v4 with the same scoring: AUC 0.92, also 4/5.
+
+Tried and worse: fine-tuning v5 on the 2 real videos with this scoring (AUC 0.89, early false
+alarms), and a threshold set from sim alone (0.79, false alarms everywhere).
+
+Still wrong: **SUCCESS**. In that recording the head sits lower in the image, inside the print area,
+and the plate holds several small parts. I left it alone rather than tune on a test video. Also, the
+training video SDFail is now missed at its own threshold, so the margin is thin.
+
 ## 4. Recovery in simulation: dent, check, new G-code
 
 The loop (from `agent-pipeline`, now in main): the print pauses, a person dents or pokes a wall, the
@@ -102,7 +128,9 @@ on the shape actually printed.
 | scrap on any change (exact) | 16 | 134 | 0 |
 | **agent, exact measurement** | **134** | 16 | **0** |
 | scrap on any change (camera) | 35 | 104 | 11 |
-| **agent, camera measurement** | **97** | 18 | 35 |
+| agent, camera (detector only) | 97 | 18 | 35 |
+| scrap on any change (camera + fit) | 21 | 127 | 2 |
+| **agent, camera + fit** | **129** | 15 | **6** |
 
 By kind of change (exact measurement):
 
@@ -115,9 +143,18 @@ By kind of change (exact measurement):
 
 - **With an exact measurement, recovery works:** every deep dent is saved by new G-code, and the agent
   never ruins or scraps a part that was fine.
-- **With the camera, 30 of the 80 ruined prints are saved.** The correction is fine, but the measurement
-  isn't: the dent is placed 1-2 mm off or on the wrong wall, some dents look like pokes (stopped), and
-  some dents are missed (resumed). With 1.2-2 mm walls, a correction 1.5 mm off still hangs over air.
+- **With the camera detector alone, 30 of the 80 ruined prints were saved.** The dent was placed 1-2 mm
+  off or on the wrong wall, some dents looked like pokes, some were missed. With 1.2-2 mm walls, a
+  correction 1.5 mm off still hangs over air.
+- **Fix: fit the dent by rendering it** (`FitSideViewMeasure`, `--measure fit`). The agent renders
+  candidate changes (no change, a dent every 2 mm around the wall, a poke) from the fitted camera,
+  compares each with the before→after difference in the real frame, then refines every 0.5 mm near the
+  best one. Now **61 of the 80** are saved, and only 2 good parts are lost (stopped by mistake). About
+  10-30 s per pause.
+- **What still fails (8 cases):** 5 on the mug, whose handle and hidden back wall confuse the fit (a
+  dent read as a poke or on the wrong side), and 3 pokes it doesn't see at all (resumed, then leak).
+- **Caveat:** in sim, the fit renders with the same renderer that made the "camera" frames, so this is
+  an optimistic number. On the real printer the render won't match the frame this well.
 
 **Video:** `videos/sim_recovery_dent.mp4` (33 s). A 3 mm dent in the tray's front wall at layer 30: on the
 left, resume as planned (leaks, 2.3 ml); on the right, the agent's new G-code (holds water, 5.2 ml). Each
@@ -128,22 +165,25 @@ wall back.
 
 **Good:**
 - Sim-to-real for detection works: 0.36 -> 0.89 AUC with no real training data.
-- Recovery by changing the G-code clearly beats ignoring and scrapping in sim (134 vs 70 vs 16 of 150).
+- Recovery by changing the G-code clearly beats ignoring and scrapping in sim: 129/150 measured from the
+  camera (134 with an exact measurement), vs 70 ignoring and 21 scrapping.
+- The real alarm is now right on 4 of 5 test videos (both failures caught 4 s in).
 - Everything is reproducible: scripts, logs, one command per experiment.
 
 **Weak / honest caveats:**
-- The real alarm is 2 of 5 right; it is not ready to stop a real print on its own.
+- One good real print (SUCCESS) still false-alarms, and the threshold still needs real good-print videos;
+  not ready to stop a real print on its own.
 - Only 5 real test videos, 2 part shapes, one printer, one filament.
 - Recovery is shown only in sim, on dents. Real spaghetti and detach can't be recovered; the right
   action there is stop.
-- The camera-based dent measurement is the weak link of recovery (97 vs 134).
+- The dent fit is checked only in sim, against the same renderer: expect it to be worse on real frames.
 
 ## 6. What would help most next
 
 1. **More real good-print recordings** (any parts) to set the alarm threshold, and ignoring the first
    minute and bed-moving frames: the cheapest fix for the false alarms.
-2. **Locate dents more precisely:** render candidate dents and pick the one that matches the camera
-   frame. That closes most of the gap between 97 and 134.
+2. **Test the dent fit on one real before/after frame pair** (a dented tray on the real printer) to see
+   how much of the sim gain is real.
 3. **One real recovery test** if the printer becomes reachable (Ethernet or same network): pause,
    dent the tray, let the agent correct, then fill it with water.
 
@@ -155,7 +195,7 @@ python -m recovery.p1s_realvid_data gen --n 8000 --out data/p1s_realvid5
 python -m recovery.p1s_realvid_data build --data data/p1s_realvid5
 python -m recovery.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5
 python -m recovery.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
-python -m recovery.eval.dent_bench --n 150 --measure truth camera --out results/dent_bench
+python -m recovery.eval.dent_bench --n 150 --measure truth camera fit --out results/dent_bench
 python videos/make_recovery_video.py
 ```
 

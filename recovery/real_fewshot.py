@@ -107,17 +107,28 @@ def prepare(out=REAL / "samples.npz", sheet=REAL / "crops_check.jpg"):
 
 # ---------------------------------------------------------------- scoring
 @torch.no_grad()
-def scores(model, x, dev, bs=64):
-    """Per sample: flagged area (px > 0.5) and a smooth score (mean of the top 1 % failure logits)."""
+def scores(model, x, dev, bs=64, region="box"):
+    """Per sample: flagged area (px > 0.5) and a smooth score (mean of the top 1 % failure logits).
+    region="box": only inside the part box (guide_box), where the part can be. On the real recordings the
+    model's strongest response on good prints is the toolhead (the real one has the Bambu Lab front, the
+    sim one is a plain box), which sits above the part; "crop": the whole crop."""
     model.eval()
     area, top = [], []
+    inside = None
     for i in range(0, len(x), bs):
         t = to_tensor(x[i:i + bs]).to(dev)
         with torch.autocast(dev, dtype=torch.bfloat16, enabled=dev == "cuda"):
             lo = seg_logits(model, t).float()[:, 0]
-        area.append((lo > 0).sum((1, 2)).cpu().numpy())
-        k = max(1, lo[0].numel() // 100)
-        top.append(lo.flatten(1).topk(k, 1).values.mean(1).cpu().numpy())
+        if region == "box":
+            if inside is None:
+                g = torch.tensor(guide_box() > 0, device=dev)[None, None].float()
+                inside = Fn.interpolate(g, lo.shape[-2:], mode="nearest")[0, 0] > 0
+            lo = lo[:, inside]
+        else:
+            lo = lo.flatten(1)
+        area.append((lo > 0).sum(1).cpu().numpy())
+        k = max(1, lo.shape[1] // 100)
+        top.append(lo.topk(k, 1).values.mean(1).cpu().numpy())
     return np.concatenate(area), np.concatenate(top)
 
 
@@ -235,12 +246,15 @@ def run_ckpt(ckpt, tag, out_dir=Path("results/real_fewshot"), epochs=8):
     out_dir.mkdir(parents=True, exist_ok=True)
     d = np.load(REAL / "samples.npz"); x = d["x"]; meta = json.loads(str(d["meta"]))
     model, cfg, dev = PL.load_model(ckpt)
+    _, top_crop = scores(model, x, dev, region="crop")
     area, top = scores(model, x, dev)
-    res = [report(meta, area.astype(float), max(cfg["min_area"], 1),
+    res = [report(meta, top_crop, pick_threshold(meta, top_crop),
+                  f"{tag} zero-shot, whole crop (old scoring), threshold from the 2 real training videos"),
+           report(meta, area.astype(float), max(cfg["min_area"], 1),
                   f"{tag} zero-shot: sim only, alarm threshold from sim val (no real data at all)"),
            report(meta, top, pick_threshold(meta, top),
                   f"{tag} zero-shot: sim only, alarm threshold from the 2 real training videos")]
-    res[0]["test_frame_auc_top1pct"] = res[1]["test_frame_auc"]
+    res[1]["test_frame_auc_top1pct"] = res[2]["test_frame_auc"]
     np.save(out_dir / f"scores_{tag}_zeroshot.npy", top)
     del model; torch.cuda.empty_cache()
     model, dev = finetune(x, meta, ckpt, epochs=epochs)

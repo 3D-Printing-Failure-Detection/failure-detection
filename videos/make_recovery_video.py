@@ -168,8 +168,9 @@ def bench_lines(path=ROOT / "results" / "dent_bench" / "summary.json"):
     if not path.exists():
         return []
     s = json.loads(path.read_text())
-    m = s.get("camera") or s.get("truth")
-    meas = "camera" if "camera" in s else "exact"
+    meas = next((k for k in ("fit", "camera", "truth") if k in s), None)
+    m = s.get(meas)
+    meas = {"fit": "camera", "truth": "exact"}.get(meas, meas)
     if not m:
         return []
     n = m["agent"]["n"]
