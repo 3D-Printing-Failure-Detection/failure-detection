@@ -5,18 +5,17 @@ saves. These two images show what the person sees, where they act, and what work
 a placeholder. Colour code: green = works (tested), orange = placeholder / not wired in yet,
 purple = where the person acts.
 
-## `detection.png`: failure detection, real vs sim
+## `detection.png`: can a model trained only on simulation spot real failures?
 
-The same SegFormer (MiT-b2), trained only on simulated frames, run on a real P1S recording
-(SFAIL, Bambu Handy app) and on a held-out sim sample.
+Top: a frame from a real print and a simulated one. Red = where the model says "failure here".
+Bottom: the model's failure score every second over two whole real prints, one that fails (spaghetti)
+and one that succeeds. The alarm goes off when the score stays above the line for 5 seconds.
 
-1. **Person watches the camera** (you act): Bambu app or printer screen; today they pause or stop.
-2. **Failure map** (works): red = where the model sees a failure. Real test: frame AUC 0.93 on 5 videos.
-   Only the blue box is scored (the real toolhead also lights up; the sim one is a plain box).
-3. **Alarm** (works, offline): 5 flagged seconds in a row. Real test videos: 4 of 5 right, both
-   spaghetti failures caught 4 s after onset, 1 good print false-alarms.
-4. **Pause the printer on alarm** (placeholder): runs on recorded videos only; the live agent still loads
-   the older detector, which is off by default on the real P1S.
+1. **You watch the printer** (you act): in the Bambu app, as today.
+2. **Model marks the failure** (works): the same model on real and simulated images.
+3. **Alarm** (works on videos): on 5 real videos, both failures caught within 4 s; 1 of 3 good prints
+   gave a false alarm.
+4. **Stop the printer automatically** (not yet): so far the model runs on recorded videos, not live.
 
 ## `recovery.png`: dent recovery, simulation
 
