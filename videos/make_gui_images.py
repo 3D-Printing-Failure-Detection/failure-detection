@@ -137,11 +137,11 @@ def timeline(d, box, ts, s, thr, onset, alarm, title):
     seg = []
     for k, (t, v) in enumerate(zip(ts, s)):                     # break the line where frames are missing
         if seg and t - ts[k - 1] > 3:
-            d.line(seg, fill=BLUE, width=2) if len(seg) > 1 else None
+            d.line(seg, fill=BLUE, width=3) if len(seg) > 1 else None
             seg = []
         seg.append((X(t), Y(v)))
     if len(seg) > 1:
-        d.line(seg, fill=BLUE, width=2)
+        d.line(seg, fill=BLUE, width=3)
     d.line((x0 + 40, Y(thr), x1 - 10, Y(thr)), fill=PLACE, width=2)
     d.text((x1 - 130, Y(thr) + 4), "alarm threshold", font=font(14), fill=PLACE)
     if alarm is not None:
@@ -153,7 +153,46 @@ def timeline(d, box, ts, s, thr, onset, alarm, title):
     d.text((x0, y0 + (y1 - y0) / 2 - 30), "score", font=font(13), fill=MUTED)
 
 
-def detection(out, ckpt="runs/p1s_realvid5", sim_id="000480", real_t=430):
+def flagged(rgb, lo):
+    """Red where the model thinks the print is failing, only around the part (the scored area)."""
+    lo = np.where(RF.guide_box() > 0, lo, -20.0)
+    return overlay(rgb, lo, box=False)
+
+
+def simple_timeline(d, box, ts, s, thr, onset, alarm, title, color):
+    x0, y0, x1, y1 = box
+    d.text((x0, y0), title, font=font(22, True), fill=color)
+    y0 += 36
+    lo, hi = np.quantile(s, 0.02) - 0.3, max(s.max(), thr) + 1.2
+    s = np.clip(s, lo, hi)
+    X = lambda t: x0 + 10 + (t - ts.min()) / (ts.max() - ts.min()) * (x1 - x0 - 20)
+    Y = lambda v: y1 - 28 - (v - lo) / (hi - lo) * (y1 - y0 - 34)
+    d.rectangle((x0 + 10, y0, x1 - 10, y1 - 28), outline=LINE)
+    if onset is not None:
+        d.rectangle((X(onset), y0, x1 - 10, y1 - 28), fill=(253, 232, 232))
+        d.text((x1 - 170, y1 - 56), "print is failing", font=font(17), fill=ALARM)
+    d.line((x0 + 10, Y(thr), x1 - 10, Y(thr)), fill=PLACE, width=3)
+    d.text((x0 + 16, Y(thr) + 4), "alarm line", font=font(16, True), fill=PLACE)
+    seg = []
+    for k, (t, v) in enumerate(zip(ts, s)):
+        if seg and t - ts[k - 1] > 15:
+            if len(seg) > 1:
+                d.line(seg, fill=BLUE, width=3)
+            seg = []
+        seg.append((X(t), Y(v)))
+    if len(seg) > 1:
+        d.line(seg, fill=BLUE, width=3)
+    if alarm is not None:
+        d.line((X(alarm), y0, X(alarm), y1 - 28), fill=ALARM, width=4)
+        t = "ALARM (4 s after it started)"
+        d.text((X(alarm) - d.textlength(t, font=font(17, True)) - 8, y0 + 8), t, font=font(17, True), fill=ALARM)
+    else:
+        d.text((x1 - 190, y1 - 56), "no alarm  ✓", font=font(19, True), fill=OK)
+    d.text((x0 + 10, y1 - 24), "start of print", font=font(15), fill=MUTED)
+    d.text((x1 - 100, y1 - 24), "end", font=font(15), fill=MUTED)
+
+
+def detection(out, ckpt="runs/p1s_realvid5", sim_id="000480", real_t=640):
     model, cfg, dev = PL.load_model(ROOT / ckpt)
     dat = np.load(ROOT / "data/real/samples.npz")
     x, meta = dat["x"], json.loads(str(dat["meta"]))
@@ -163,100 +202,63 @@ def detection(out, ckpt="runs/p1s_realvid5", sim_id="000480", real_t=430):
     def series(name):
         idx = [i for i, r in enumerate(meta) if r["video"] == name]
         ts = np.array([meta[i]["t"] for i in idx])
-        at = RF.alarm_time(ts, s[idx] > thr)
-        return idx, ts, s[idx], at
+        return idx, ts, s[idx], RF.alarm_time(ts, s[idx] > thr)
 
     fi, fts, fs, fat = series("SFAIL")
     gi, gts, gs, gat = series("SUCCESS3")
     j = fi[int(np.argmin(np.abs(fts - real_t)))]
-    t_real = meta[j]["t"]
     xr = x[j]
-    lo_r = heat(model, dev, xr)
-    # full camera view as the person sees it in the Bambu app, with the model's crop
-    frames = sorted(glob.glob(str(ROOT / "data/real/frames/SFAIL/*.jpg")))
-    view = RF.camera_view(cv2.imread(frames[t_real]), "handy", t_real)[..., ::-1].copy()
-    x0, y0 = RF.PART_C[0] - RF.PART_SIDE // 2, RF.PART_C[1] - RF.PART_SIDE // 2
-    cv2.rectangle(view, (x0, max(y0, 0)), (x0 + RF.PART_SIDE, y0 + RF.PART_SIDE), (80, 200, 255), 4)
-
     sd = np.load(ROOT / f"data/p1s_realvid5/samples/{sim_id}.npz")
     xs = np.concatenate([sd["prev"], sd["cur"], RF.guide_box()[..., None]], -1)
-    lo_s = heat(model, dev, xs)
+    lo_r, lo_s = heat(model, dev, xr), heat(model, dev, xs)
 
-    W, H = 2200, 1600
+    W, H = 2000, 1450
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    d.text((40, 26), "Failure detection: real P1S recording vs simulation, one model", font=font(40, True), fill=TEXT)
-    d.text((40, 82), "SegFormer (MiT-b2) trained only on simulated frames (8,000 samples, no real images). "
-                     "Input: the frame 20 s earlier + the current frame + where the part should be.",
-           font=font(21), fill=MUTED)
-    legend_bar(d, 40, 122)
+    d.text((40, 26), "Can a model trained only on simulation spot real print failures?", font=font(40, True), fill=TEXT)
+    d.text((40, 82), "We trained it on simulated camera images only, then showed it videos from the real printer.",
+           font=font(23), fill=MUTED)
+    legend_bar(d, 40, 124)
 
-    # left: real
-    L = (40, 170, 1080, 1200)
-    card(d, L, "REAL  ·  recording SFAIL (Bambu Handy app, P1S chamber camera)")
-    hv = paste(img, Image.fromarray(view), (L[0] + 20, L[1] + 50), 1000)
-    d.text((L[0] + 30, L[1] + 58), f"what the person sees · t = {t_real // 60}:{t_real % 60:02d}", font=font(18, True),
-           fill=(255, 255, 255))
-    yb = L[1] + 50 + hv + 14
-    cw = 330
-    paste(img, Image.fromarray(xr[..., :3]), (L[0] + 20, yb), cw)
-    paste(img, Image.fromarray(xr[..., 3:6]), (L[0] + 30 + cw, yb), cw)
-    paste(img, overlay(xr[..., 3:6], lo_r), (L[0] + 40 + 2 * cw, yb), cw)
-    for k, t in enumerate(("20 s earlier", "now", "model: failure map")):
-        d.text((L[0] + 26 + k * (cw + 10), yb + cw + 6), t, font=font(17), fill=MUTED)
-    badge(d, (L[0] + 50, L[1] + 50 + hv - 36), 1, ACT)
-    d.text((L[0] + 30, yb + cw + 30), "red above the blue box is the real toolhead (the sim one is a plain box), "
-           "so only the box is scored", font=font(16), fill=PLACE)
-    badge(d, (L[0] + 40 + 2 * cw + 26, yb + 26), 2, OK)
+    cw = 440
+    for k, (title, a, b, lo) in enumerate((("REAL printer", xr[..., 3:6], None, lo_r),
+                                           ("SIMULATION", sd["cur"], None, lo_s))):
+        x0 = 40 + k * 980
+        box = (x0, 170, x0 + 940, 740)
+        card(d, box)
+        d.text((x0 + 20, 186), title, font=font(30, True), fill=TEXT)
+        paste(img, Image.fromarray(a), (x0 + 20, 240), cw)
+        paste(img, flagged(a, lo), (x0 + 40 + cw, 240), cw)
+        d.text((x0 + 24, 240 + cw + 10), "camera", font=font(20), fill=MUTED)
+        d.text((x0 + 44 + cw, 240 + cw + 10), "red = model says \"failure here\"", font=font(20), fill=MUTED)
+        badge(d, (x0 + 40 + cw + 30, 270), 2, OK)
+    badge(d, (60 + 30, 270), 1, ACT)
 
-    # right: sim
-    R = (1110, 170, 2160, 1200)
-    card(d, R, f"SIM  ·  held-out simulated sample {sim_id} (spaghetti), never trained on")
-    cw2 = 490
-    paste(img, Image.fromarray(sd["prev"]), (R[0] + 20, R[1] + 50), cw2)
-    paste(img, Image.fromarray(sd["cur"]), (R[0] + 40 + cw2, R[1] + 50), cw2)
-    d.text((R[0] + 26, R[1] + 50 + cw2 + 6), "20 s earlier (simulated camera)", font=font(17), fill=MUTED)
-    d.text((R[0] + 46 + cw2, R[1] + 50 + cw2 + 6), "now", font=font(17), fill=MUTED)
-    yb2 = R[1] + 50 + cw2 + 40
-    paste(img, overlay(sd["cur"], lo_s, gt=sd["mask"]), (R[0] + 20, yb2), 380)
-    d.text((R[0] + 26, yb2 + 386), "model: failure map", font=font(17), fill=MUTED)
-    badge(d, (R[0] + 46, yb2 + 26), 2, OK)
-    k = (R[0] + 420, yb2 + 4)
-    y = k[1]
-    for c, t in (((255, 30, 30), "red: model says failure"), ((255, 230, 0), "yellow: the true failure (sim knows it)"),
-                 ((80, 200, 255), "blue box: area that is scored")):
-        d.rectangle((k[0], y + 3, k[0] + 18, y + 21), fill=c)
-        d.text((k[0] + 28, y), t, font=font(18), fill=TEXT)
-        y += 32
-    y += 10
-    y = wrap(d, (k[0], y), "Sim held-out results: spaghetti caught 94 %, detach 100 %; collapse 43 %, shift 61 %, "
-                           "under-extrusion 15 %; false alarm on 4 % of clean layers.", font(18), MUTED, 590)
-    y = wrap(d, (k[0], y + 6), "The real-looking camera, toolhead, plate, back wall and lighting were matched to "
-                               "the real recordings side by side (v5 sim).", font(18), MUTED, 590)
+    # graphs
+    G = (40, 765, 1300, 1410)
+    card(d, G)
+    d.text((G[0] + 20, G[1] + 14), "Failure score over a whole real print (the model checks every second)",
+           font=font(22, True), fill=TEXT)
+    simple_timeline(d, (G[0] + 20, G[1] + 60, G[2] - 20, G[1] + 340), fts, fs, thr, 400, fat,
+                    "Real print that FAILS (spaghetti)", ALARM)
+    simple_timeline(d, (G[0] + 20, G[1] + 360, G[2] - 20, G[3] - 14), gts, gs, thr, None, gat,
+                    "Real print that SUCCEEDS", OK)
+    badge(d, (G[2] - 40, G[1] + 30), 3, OK)
 
-    # bottom: score over time + notes
-    B = (40, 1225, 1080, 1565)
-    card(d, B)
-    timeline(d, (B[0] + 20, B[1] + 14, B[2] - 20, B[1] + 175), fts, fs, thr, 400, fat,
-             "SFAIL (real, fails): score each second")
-    timeline(d, (B[0] + 20, B[1] + 182, B[2] - 20, B[3] - 6), gts, gs, thr, None, gat,
-             "SUCCESS3 (real, prints fine): no alarm")
-    badge(d, (B[2] - 40, B[1] + 34), 3, OK)
-
-    N = (1110, 1225, 2160, 1565)
+    N = (1320, 765, 1960, 1410)
     card(d, N)
-    y = N[1] + 18
-    y = note(d, (N[0] + 18, y), 1, ACT, "Person watches the camera", "Bambu app or printer screen. Today they pause "
-             "or stop the print themselves.", width=500, tag="YOU ACT")
-    y = note(d, (N[0] + 18, y), 2, OK, "Failure map", "Same model on real and sim. Real test: frame AUC 0.93 on 5 "
-             "videos.", width=500, tag="WORKS")
-    y2 = N[1] + 18
-    y2 = note(d, (N[0] + 535, y2), 3, OK, "Alarm", "5 flagged seconds in a row. Real test videos: 4 of 5 right, "
-              "both failures caught 4 s after onset; 1 good print false-alarms.", width=500, tag="WORKS (offline)")
-    y2 = note(d, (N[0] + 535, y2), 4, PLACE, "Pause the printer on alarm", "Runs on recorded videos only. The live "
-              "agent still loads the older detector (off by default on the real P1S).", width=500, tag="PLACEHOLDER")
+    y = N[1] + 20
+    y = note(d, (N[0] + 18, y), 1, ACT, "You watch the printer", "In the Bambu app, as today. If something goes "
+             "wrong, you stop the print yourself.", 600, "YOU ACT")
+    y = note(d, (N[0] + 18, y), 2, OK, "Model marks the failure", "Same model on real and simulated images.", 600,
+             "WORKS")
+    y = note(d, (N[0] + 18, y), 3, OK, "Alarm", "Goes off when the score stays above the line for 5 seconds. "
+             "On 5 real videos: both failures caught within 4 s; 1 of 3 good prints gave a false alarm.", 600,
+             "WORKS ON VIDEOS")
+    y = note(d, (N[0] + 18, y), 4, PLACE, "Stop the printer automatically", "Not connected yet: so far the model "
+             "runs on recorded videos, not live on the printer.", 600, "NOT YET")
     img.save(out)
-    print("->", out, f"thr {thr:.2f}, SFAIL alarm {fat}, SUCCESS3 alarm {gat}, real t {t_real}")
+    print("->", out, f"thr {thr:.2f}, fail alarm {fat}, success alarm {gat}")
 
 
 def term_lines(path):
