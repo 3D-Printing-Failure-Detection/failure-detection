@@ -4,6 +4,11 @@ Connects the printer to a decision-maker and back, with a person in the loop.
 
 ## Container dent test (current focus)
 
+**On the real P1S (2026-11-18):** runs end to end, including a correction planned and written by an
+LLM (`--decider openai --plan-fix gcode`): 15/15 fix layers written by `gpt-5.4-mini`, each passing
+the safety check first try, $0.15 per run. The person still starts the uploaded file from the screen
+(the P1S ignores the laptop's start command). Results and flow: [the main README](../../README.md#results-on-the-real-printer).
+
 One hand-made change per print. The agent only reads the printer's status until someone pauses
 it; then it is asked once. The person pauses, dents, and presses Enter in the agent, but does NOT
 resume on the printer: the agent resumes, corrects or stops.
@@ -22,7 +27,9 @@ person pauses the P1S (screen or app; a pause planned in Bambu Studio also works
                         original wall over ~10 layers (only offered if resuming would fail;
                         designed by the search, or proposed by the LLM and checked: --plan-fix)
                stop                           (no option works)
-  7. decide    rules / local Qwen / Claude recommend one, with a reason
+  6b. G-code   with --plan-fix gcode the LLM writes the changed layers' G-code; each layer is
+               safety-checked (recovery/geometry/gcode_check.py), read back and function-checked
+  7. decide    rules / OpenAI / local Qwen / Claude recommend one, with a reason
   8. approve   the person presses Enter, or picks another option by number
   9. act + log MQTT resume / stop, or stop -> upload -> start for correct; events.jsonl + frames
 ```
@@ -75,7 +82,7 @@ Each phase starts only after the one before it passes.
   *original* remaining layers through stop → upload → start. Watch the bed: on the P1S the bed is
   Z (it drops for each layer and for travel moves), so if it homes Z or rises toward the nozzle
   over the part, stop the printer. Pass = the tray finishes with no visible seam and holds water.
-  Until it passes, choose resume or stop at the prompt.
+  This passed on 2026-11-17 (the file started from the screen), and "correct" ran on 11-18.
 
   ```bash
   python -m recovery.cli agent --part parts/print/water-tray/water-tray.yaml --resume-test \

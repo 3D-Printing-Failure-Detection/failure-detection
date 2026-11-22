@@ -19,9 +19,9 @@ Do the tests in order. Start a test only once the one before it has passed.
 | 0 | setup | none | the sliced file is understood; the agent runs in simulation | passed 11-16 |
 | 1 | 1 mm dent → **resume** | 1 tray | the agent notices the pause, checks, recommends, and its resume works | passed 11-17 |
 | 2 | re-upload test, no dent → **restart** | 1 tray | stop → upload → start works on the P1S (the step behind "correct") | passed 11-17 (file started from the screen) |
-| 3 | 3 mm dent → **correct** | 1 tray | the whole chain: corrected layers uploaded and printed, tray holds water | rerun 11-17: results pending |
-| 4 | 3 mm dent, **LLM** decides and plans the fix → **correct** | 1 tray | the LLM chooses the action and designs the correction; our checks verify it | new |
-| 5 | 3 mm dent, the **LLM also writes the G-code** → **correct** | 1 tray | the corrected layers' G-code is written by the LLM, checked, and prints | new |
+| 3 | 3 mm dent → **correct** | 1 tray | the whole chain: corrected layers uploaded and printed, tray holds water | ran 11-17; water test in progress |
+| 4 | 3 mm dent, **LLM** decides and plans the fix → **correct** | 1 tray | the LLM chooses the action and designs the correction; our checks verify it | covered by test 5 |
+| 5 | 3 mm dent, the **LLM also writes the G-code** → **correct** | 1 tray | the corrected layers' G-code is written by the LLM, checked, and prints | ran 11-18 (15/15 layers by the LLM); water test in progress |
 
 **Short on time?** Tests 3, 4 and 5 can be done back to back in one session (3 trays). Test 5 alone
 covers everything 3 and 4 do, plus the LLM writing the G-code.
