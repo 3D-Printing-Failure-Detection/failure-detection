@@ -9,17 +9,60 @@ holds water.
 It is built for the **Bambu Lab P1S + Bambu Studio** and also runs fully in simulation, so you can
 try everything below **without a printer**.
 
-> **Honest status.** The software, simulators and tests run (see [Status](#status)). Recovery on a
-> *real* printer has **not** been validated: the stop-and-resume step is the thing to prove on a
-> scrap print first. Never leave an experimental print unattended.
+> **Honest status (2026-11-18).** On a real P1S the water-tray dent test runs end to end: the agent
+> notices the pause, checks whether the tray will still hold water, and resumes or uploads corrected
+> layers, with an LLM planning the fix and writing its G-code (see
+> [Results on the real printer](#results-on-the-real-printer)). The water test of the corrected trays
+> is in progress. Detecting failures from the camera is proven in simulation and on recorded videos,
+> not live. Never leave an experimental print unattended.
 
-**Contents:** [Quick start](#quick-start-no-printer-needed) ·
+**Contents:** [Real-printer results](#results-on-the-real-printer) · [Quick start](#quick-start-no-printer-needed) ·
 [Use it on your P1S](#use-it-on-your-bambu-p1s-step-by-step) ·
 [Add your own part](#add-your-own-part) · [Stress test](#stress-test-the-part-before-printing) ·
 [How it works](#how-it-works) · [Commands](#command-cheat-sheet) · [Troubleshooting](#troubleshooting) ·
 [Status](#status) · [Project plan](#project-plan)
 
 ---
+
+## Results on the real printer
+
+**The test:** a 30 x 20 x 12 mm water tray (1.2 mm walls) prints on a Bambu P1S. At half height a
+person pauses it from the printer screen, dents the front wall with a tool and types what they did
+(`dent 0 -10 3`). The agent decides what to do and a person approves.
+
+```mermaid
+flowchart LR
+  A[Person pauses<br/>and dents] --> B[Types the dent]
+  B --> C{Function check:<br/>holds water?<br/>layers supported?}
+  C -- still works --> R[Resume]
+  C -- would fail --> P[LLM plans the fix:<br/>layers to return over]
+  P --> W[LLM writes the G-code<br/>of the changed layers]
+  W --> K{Safety check +<br/>read back +<br/>function check}
+  K -- a layer fails --> W
+  K -- passes --> D[LLM recommends<br/>resume / correct / stop]
+  D --> H[Person approves]
+  H --> U[Stop, upload,<br/>person starts the file]
+  U --> F[Printer finishes]
+```
+
+The LLM never controls the printer, and its G-code is only sent after it passes every check; a layer
+that keeps failing is written by our own code instead. The layers above the fix are copied
+unchanged from the sliced Bambu Studio file.
+
+| # | Test (2026-11-16 to 11-18) | Result |
+|---|---|---|
+| 1 | 1 mm dent → resume | passed: the agent resumed the printer and the tray finished |
+| 2 | no dent → restart with uploaded layers | passed: stop → upload → reprint at the right height, head parks at the end |
+| 3 | 3 mm dent → correct (rules) | ran end to end; water test in progress |
+| 5 | 3 mm dent, LLM plans, writes the G-code and decides | ran end to end: `gpt-5.4-mini` wrote 15/15 fix layers, each passing the safety check first try; read back they match the plan at 99.4-99.6%; 17 calls, 19 s, $0.15 |
+
+Known limits:
+- The P1S ignores the laptop's start command, so a person starts the uploaded file from the screen.
+- The dent is typed: the chamber camera is too far and side-on to see a 3 mm dent.
+
+Steps for the person at the printer: [docs/printer-agent-test.md](docs/printer-agent-test.md). How the
+agent, the LLM planner and the G-code writer work: [recovery/agent/README.md](recovery/agent/README.md).
+Detection from the camera (simulation and recorded real prints): [images/README.md](images/README.md).
 
 ## What you need
 
@@ -248,6 +291,14 @@ starts to look different from the plan it pauses, says what it sees and what it 
 bed or layers that shifted, and stops if an accepted problem keeps growing. More in
 [recovery/agent/README.md](recovery/agent/README.md).
 
+**Dent test with the LLM** (the path proven on the real P1S; see [Results](#results-on-the-real-printer)):
+put `OPENAI_API_KEY=...` in a `.env` file in the repo folder (git-ignored), then
+
+```bash
+python -m recovery.cli agent --part parts/print/water-tray/water-tray.yaml --dent-test \
+    --gcode water-tray.gcode.3mf --ip IP --serial SERIAL --code CODE --decider openai --plan-fix gcode
+```
+
 ## Add your own part
 
 A part is one small YAML file: geometry plus a function spec. Pick any one geometry source:
@@ -473,16 +524,22 @@ Run any command with `-h` for all options. Simulation experiments and results ar
 
 What has actually been run:
 
-- **Tests:** `python -m pytest tests -q` passes (285 passed, 1 skipped when CalculiX is absent) on
-  macOS with a fresh virtual environment built from `requirements.txt`.
+- **Tests:** `python -m pytest tests -q` passes (440 passed, 4 skipped) on macOS with a fresh
+  virtual environment built from `requirements.txt`.
+- **Real P1S (2026-11-15 to 11-18):** connection test (status, camera, files, pause, resume), and the
+  water-tray dent test end to end: resume, stop → upload → reprint, and a correction planned and
+  written by an LLM (`gpt-4.1-mini` plans and decides, `gpt-5.4-mini` writes the G-code, checked by
+  `recovery/geometry/gcode_check.py`). See [Results on the real printer](#results-on-the-real-printer).
 - **Stress solver:** the built-in solver matches closed-form tension and cantilever results to about
   1% (`fea-verify`). The CalculiX path is written and unit-tested to match the built-in one but
   needs `ccx` installed to run.
 - **Simulation:** the full loop runs on three simulated printers (MuJoCo). In the team's paired
   tests recovery did **not** yet beat simply ignoring the failure; see
   [docs/mujoco-report.md](docs/mujoco-report.md).
-- **Not validated:** anything on a physical P1S (MQTT, upload, camera, stop-and-resume), live LLM
-  spec writing, and full neural-model training accuracy.
+- **In progress:** the water test of the corrected trays.
+- **Not validated:** live every-layer detection on the real
+  printer; measuring the dent from the real camera; the printer starting an uploaded file by itself;
+  live LLM spec writing; full neural-model training accuracy.
 
 ## Modelling assumptions to state in the report
 

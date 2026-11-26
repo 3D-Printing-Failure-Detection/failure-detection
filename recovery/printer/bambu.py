@@ -1,7 +1,9 @@
 """Bambu Lab P1S backend. Same interface as sim.SimPrinter, so loop.controller.Controller
 runs unchanged.
 
-NOT tested on hardware. Protocol details follow the community docs (OpenBambuAPI):
+Tested on a P1S (2026-11-15/17): status, camera, pause, resume, stop and upload. The P1S ignored the
+`gcode_file` start command (2026-11-17), so the agent asks the person to start the uploaded file from
+the printer screen; that is the accepted way for now (a .3mf + `project_file` might work, untried). Protocol details follow the community docs (OpenBambuAPI):
   * LAN MQTT over TLS, port 8883, user `bblp`, password = LAN access code;
     commands -> device/<serial>/request, status <- device/<serial>/report
     (report fields used: gcode_state, layer_num, total_layer_num).
@@ -37,7 +39,24 @@ from .. import config as C
 from ..gcode import print_settings, write_layers
 from ..types import Layer
 
-FOOTER = "M104 S0\nM140 S0\nM84\n; end\n"
+# end of a replacement job, after Bambu's own P1S end G-code: retract, drop the bed 10 mm, park the head
+# at the back left (clear of the part, so it can be taken off), then fans and heaters off
+FOOTER = """
+M400
+G1 E-0.8 F1800
+G91
+G1 Z10 F900
+G90
+G1 X65 Y245 F12000
+G1 Y265 F3000
+M106 P1 S0
+M106 P2 S0
+M106 P3 S0
+M104 S0
+M140 S0
+M400
+; end
+"""
 
 
 class PrintEnded(RuntimeError):
@@ -52,11 +71,9 @@ REHOME_PRESETS = {
 }
 
 
-def resume_gcode(layers: List[Layer], layer_h, start_idx, origin, nozzle=220, bed=55,
-                 rehome_gcode="", z_hop=0.4, lift_mm=10.0) -> str:
-    """Self-contained G-code that continues a part from `layers`. `rehome_gcode` is raw G-code
-    or the name of a preset in REHOME_PRESETS."""
-    z0 = layers[0].z if layers else 0.0
+def resume_header(z0, start_idx, nozzle=220, bed=55, rehome_gcode="", z_hop=0.4, lift_mm=10.0) -> str:
+    """Start of a resume file: heat, absolute XY/Z with relative E, (optional re-home), lift
+    clear of the part at z0 + z_hop, part-cooling fan on."""
     rehome_gcode = REHOME_PRESETS.get(rehome_gcode, rehome_gcode)
     if "{lift" in rehome_gcode:
         rehome_gcode = rehome_gcode.format(lift=lift_mm)
@@ -66,10 +83,19 @@ def resume_gcode(layers: List[Layer], layer_h, start_idx, origin, nozzle=220, be
     if rehome_gcode:
         head.append(rehome_gcode)
     head += [f"G1 Z{z0 + z_hop:.3f} F600", "M106 P1 S255"]       # part-cooling fan on
+    return "\n".join(head) + "\n"
+
+
+def resume_gcode(layers: List[Layer], layer_h, start_idx, origin, nozzle=220, bed=55,
+                 rehome_gcode="", z_hop=0.4, lift_mm=10.0) -> str:
+    """Self-contained G-code that continues a part from `layers`. `rehome_gcode` is raw G-code
+    or the name of a preset in REHOME_PRESETS."""
+    z0 = layers[0].z if layers else 0.0
+    head = resume_header(z0, start_idx, nozzle, bed, rehome_gcode, z_hop, lift_mm)
     # thin walls filled, filament retracted and the bed dropped z_hop for every travel move
     body, _ = write_layers(layers, layer_h, start_idx=start_idx, origin=origin, bambu=True,
                            gap_fill=True, retract_mm=0.8, zhop_mm=z_hop)
-    return "\n".join(head) + "\n" + body + FOOTER
+    return head + body + FOOTER
 
 
 class ImplicitFTPS(ftplib.FTP_TLS):
@@ -89,6 +115,17 @@ class ImplicitFTPS(ftplib.FTP_TLS):
         self._sock = value
 
 
+class _BambuFTPS(ImplicitFTPS):
+    def storbinary(self, cmd, fp, blocksize=8192, callback=None, rest=None):
+        """ftplib's upload without the TLS shutdown on the data connection: Bambu printers never answer
+        it, so ftplib waits until the read times out although the file is already stored."""
+        self.voidcmd("TYPE I")
+        with self.transfercmd(cmd, rest) as conn:
+            while buf := fp.read(blocksize):
+                conn.sendall(buf)
+        return self.voidresp()
+
+
 def _insecure_ctx():
     ctx = ssl.create_default_context()
     ctx.check_hostname = False            # the printer uses a self-signed certificate
@@ -97,7 +134,7 @@ def _insecure_ctx():
 
 
 def upload_ftps(ip, code, name, data: bytes, remote_dir=""):
-    ftp = ImplicitFTPS(context=_insecure_ctx())
+    ftp = _BambuFTPS(context=_insecure_ctx())
     ftp.connect(ip, 990, timeout=30)
     ftp.login("bblp", code)
     ftp.prot_p()
@@ -121,10 +158,16 @@ class BambuLink:
         self.cli.username_pw_set("bblp", code)
         self.cli.tls_set_context(_insecure_ctx())
         self.cli.tls_insecure_set(True)
-        self.cli.on_connect = lambda c, u, f, rc, *a: c.subscribe(f"device/{serial}/report")
+        self.last_msg_t = 0.0
+        self.cli.on_connect = self._on_connect
         self.cli.on_message = self._on_msg
         self.cli.connect(ip, port, 60)
         self.cli.loop_start()
+
+    def _on_connect(self, c, u, f, rc, *a):
+        # ask for the full status only after subscribing: a P1S answers once and afterwards sends only
+        # what changed, so a reply that arrives before the subscription is lost for good
+        c.subscribe(f"device/{self.serial}/report")
         self.pushall()
 
     def _on_msg(self, c, u, msg):
@@ -135,6 +178,7 @@ class BambuLink:
         if p:
             with self.lock:
                 self.state.update(p)
+                self.last_msg_t = time.time()
 
     def send(self, payload: dict):
         self.seq += 1
@@ -151,6 +195,18 @@ class BambuLink:
     def get(self, key, default=None):
         with self.lock:
             return self.state.get(key, default)
+
+    def wait_status(self, timeout=30.0):
+        """Wait until the printer has reported its state, asking again every 5 s."""
+        t0 = asked = time.time()
+        while time.time() - t0 < timeout:
+            if self.get("gcode_state") is not None:
+                return True
+            if time.time() - asked > 5:
+                self.pushall()
+                asked = time.time()
+            time.sleep(0.2)
+        return False
 
     def wait_state(self, states, timeout=60, poll=0.5):
         t0 = time.time()
@@ -223,6 +279,9 @@ class BambuPrinter:
     notify_pause = False             # dent tests: return "paused" when someone else pauses the printer
     _paused_by_us = False
     _await_running = False           # after we resume, ignore the PAUSE state until RUNNING is seen
+    resumed_once = False
+    skip_ahead = False               # dent test without per-layer checks: the agent may start mid-print
+    log = print                      # progress lines while waiting (dent tests)
     frame_extra_drop_mm = 0.0        # extra bed drop while frames are grabbed (timelapse park Z-hop); measure it
 
     def __init__(self, ip, serial, code, planned: List[Layer], layer_h,
@@ -244,6 +303,7 @@ class BambuPrinter:
         self.cam = BambuCamera(ip, code, ports["camera"])
         self.origin = origin or C.BED_CENTER
         self.mode, self.rehome, self.settle, self.timeout = mode, rehome_gcode, settle_s, timeout_s
+        self.original_gcode = original_gcode         # the sliced file (its later layers can be reused)
         t = print_settings(original_gcode or "")
         self.nozzle, self.bed = t["nozzle"], t["bed"]
         self.cancelled = False
@@ -267,9 +327,17 @@ class BambuPrinter:
     def print_layer(self):
         """Block until layer index n_done has finished: the printer reports layer_num = L
         while printing layer L (1-based), so layer i is done once layer_num >= i + 2."""
-        t0 = time.time()
+        t0 = asked = time.time()
         while time.time() - t0 < self.timeout:
             state = self.link.get("gcode_state")
+            if self.notify_pause:
+                self._progress(state)
+                if time.time() - asked > 60 and hasattr(self.link, "pushall"):
+                    self.link.pushall()      # a P1S sends only changes: refresh the full status now and then
+                    asked = time.time()
+            if state in ("FAILED", "FINISH") and self.notify_pause and not self._seen_running:
+                time.sleep(0.5)              # the last print's end state: wait for this print to start
+                continue
             if state == "FAILED":
                 raise RuntimeError("printer reports FAILED")
             if state == "RUNNING":
@@ -280,12 +348,16 @@ class BambuPrinter:
             elif state == "IDLE" and self._seen_running:
                 raise PrintEnded("the job was stopped on the printer (state IDLE)")
             reported = self._layer_num()
-            if reported > self._layer + 2 and self.observe_only:
+            if reported > self._layer + 2 and (self.observe_only or self.skip_ahead):
                 # we were busy while layers finished: skip ahead instead of failing
                 n = reported - 2 - self._layer
                 self.printed.extend(self.plan[self._layer:self._layer + n])
                 self._layer += n
                 self.skipped_layers += n
+            if state == "FINISH" and self.skip_ahead and self._seen_running:
+                self.printed.extend(self.plan[self._layer:self.n_total - 1])
+                self._layer = self.n_total - 1
+                break
             if state == "FINISH" and self._layer != self.n_total - 1:
                 if self.observe_only:
                     raise PrintEnded(f"the printer finished at our layer {self._layer} of {self.n_total} "
@@ -303,11 +375,29 @@ class BambuPrinter:
         time.sleep(self.settle)          # head parks (timelapse 'traditional') and the image settles
         self._layer_done_t = time.time()
 
+    def _progress(self, state):
+        """Dent tests: say what the printer is doing whenever its state or layer changes, so the person
+        knows the agent is following the print and when to pause it."""
+        now = (state, self.link.get("layer_num"))
+        if now == getattr(self, "_shown", None):
+            return
+        self._shown = now
+        if state is None:
+            self.log("  waiting for the printer's status...")
+        elif state in ("IDLE", "FINISH", "FAILED") and not self._seen_running:
+            self.log(f"  printer: {state} (not printing yet). Start the print; the agent waits.")
+        else:
+            half = self.n_total // 2
+            hint = ("  <- pause from the printer screen now" if (now[1] or 0) >= half and state == "RUNNING"
+                    and not self.resumed_once else "")
+            self.log(f"  printer: {state}, layer {self._layer_num()}/{self.n_total}{hint}")
+
     def _external_pause(self):
         """Someone else paused the printer: from the screen, the app, or a pause planned in Bambu
         Studio. layer_num is the layer being printed (or about to print, for a planned pause), which
         may be half done; count only the layers before it as done. (CHECK on the first real test:
         compare the layer the agent reports with the printer screen.)"""
+        self.resumed_once = True                       # no more "pause now" hints after the first pause
         done = min(max(self._layer, self._layer_num() - 1), self.n_total)
         self.printed.extend(self.plan[self._layer:done])
         self._layer = done
@@ -359,14 +449,17 @@ class BambuPrinter:
         """The file `replace_remaining` would upload, for inspection before approving."""
         return resume_gcode(layers, self.layer_h, self._layer, self.origin, self.nozzle, self.bed, self.rehome)
 
-    def replace_remaining(self, layers: List[Layer]):
+    def replace_remaining(self, layers: List[Layer], gcode: Optional[str] = None):
+        """`gcode`: send this file (e.g. written by the language model and checked) instead of
+        writing one from `layers`."""
         self._command_allowed("replace the remaining layers of")
         keep = self._layer
-        self._restart(self.correction_gcode(layers), keep, layers)
+        self._restart(gcode or self.correction_gcode(layers), keep, layers)
 
-    def _restart(self, gc: str, keep: int, layers: List[Layer], attempts=2):
-        """Fully automatic stop -> upload -> start -> confirm. No human touches the printer.
-        Retries the upload/start once; every step waits for the printer's own acknowledgement."""
+    def _restart(self, gc: str, keep: int, layers: List[Layer], attempts=2, start_wait_s=120, person_wait_s=900):
+        """stop -> upload -> start -> confirm, each step waiting for the printer's own acknowledgement.
+        The upload is retried once. If the printer does not start the file by itself (the P1S ignored
+        `gcode_file` on 2026-11-17), the person is asked to start it from the screen."""
         name = f"adapted_{int(time.time())}.gcode"
         self.link.command("stop")
         if not self.link.wait_state({"IDLE", "FINISH", "FAILED"}, timeout=120):
@@ -375,29 +468,35 @@ class BambuPrinter:
         for _ in range(attempts):
             try:
                 upload_ftps(self.ip, self.code, name, gc.encode())
-                with self.link.lock:
-                    self.link.state.pop("layer_num", None)    # so the next report is from the NEW job
-                self.link.command("gcode_file", f"/sdcard/{name}")
-                if not self.link.wait_state({"RUNNING"}, timeout=120):
-                    raise TimeoutError("printer did not start the replacement job")
                 break
-            except (OSError, TimeoutError) as e:
+            except (OSError, ftplib.Error) as e:
                 last = e
-                self.link.pushall()
                 time.sleep(3)
         else:
-            raise RuntimeError(f"could not start the replacement job: {last}")
-        # calibrate the layer counter from the first report of the new job: M73 L<n> may or may
-        # not be honoured by the firmware, and the loop must know which layer it is looking at
+            raise RuntimeError(f"could not upload the replacement job {name}: {last}")
+        self.log(f"  uploaded {name}; starting it")
+        with self.link.lock:
+            self.link.state.pop("layer_num", None)    # so the next report is from the NEW job
+        self.link.command("gcode_file", f"/sdcard/{name}")
+        if not self.link.wait_state({"RUNNING"}, timeout=start_wait_s):
+            self.log(f"\n  The printer did not start {name} by itself. Start it from the printer screen "
+                     f"(files on the SD card: {name}). The agent waits up to {person_wait_s // 60} min.")
+            if not self.link.wait_state({"RUNNING"}, timeout=person_wait_s):
+                raise TimeoutError(f"the replacement job {name} was not started")
+        self.log(f"  {name} is printing")
+        # calibrate the layer counter from the new job's first layer report: M73 L<n> may or may not be
+        # honoured by the firmware (0 is reported while it heats, so wait for a real layer)
         t0 = time.time()
-        while self.link.get("layer_num") is None and time.time() - t0 < 180:
+        while not (self.link.get("layer_num") or 0) and time.time() - t0 < 300:
             time.sleep(0.5)
-        first = self.link.get("layer_num")
-        if first is None:
-            raise TimeoutError("replacement job started but reported no layer number")
-        self._offset = (keep + 1) - int(first)
+        first = int(self.link.get("layer_num") or 0)
+        if first:
+            self._offset = (keep + 1) - first
+        else:
+            self.log("  the new job reports no layer number yet; assuming it counts from the original's layers")
         self.plan = self.plan[:keep] + list(layers)
         self.resumed_at = keep
+        self._seen_running = True
 
     def cancel(self):
         self._command_allowed("stop")

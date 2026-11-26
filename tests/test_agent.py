@@ -150,13 +150,34 @@ def test_reply_parser_ignores_a_thinking_block():
     assert parse_reply(text) == {"action": "stop", "reason": "hole too small"}
 
 
-def test_auto_chain_without_key_or_server_falls_back_to_rules(monkeypatch):
+def test_auto_chain_without_key_or_server_falls_back_to_rules(monkeypatch, tmp_path):
     from recovery.agent.cli import OPTIONS, SAMPLE, make_decider
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)                                     # no .env here
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.setenv(k, "x"), monkeypatch.delenv(k)          # restored after the test
     dec = make_decider("auto", endpoint="http://127.0.0.1:9")      # nothing listens there
     out = dec.decide(SAMPLE, OPTIONS)
     assert out["action"] == "stop" and out["source"] == "local:qwen3:1.7b->rules"
     assert "error" in dec.full_transcript[0]
+
+
+def test_openai_decider_sends_the_key_and_falls_back_to_rules(monkeypatch, tmp_path):
+    """--decider openai: the request carries the key (read from .env); a failed call -> rules."""
+    import urllib.request
+    from recovery.agent.cli import OPTIONS, SAMPLE, make_decider
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "x"), monkeypatch.delenv("OPENAI_API_KEY")   # .env sets it; undone after
+    (tmp_path / ".env").write_text("OPENAI_API_KEY=sk-test\n")
+    sent = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(req)
+        raise OSError("offline")
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    out = make_decider("openai", openai_model="gpt-4.1-mini").decide(SAMPLE, OPTIONS)
+    assert sent[0].full_url == "https://api.openai.com/v1/chat/completions"
+    assert sent[0].get_header("Authorization") == "Bearer sk-test"
+    assert out["action"] == "stop" and out["source"] == "openai:gpt-4.1-mini->rules"
 
 
 def test_claude_failure_falls_back_to_local_then_rules(monkeypatch):
@@ -174,7 +195,7 @@ def test_claude_failure_falls_back_to_local_then_rules(monkeypatch):
 
 
 # ---------------------------------------------------------------- container dent test at a planned pause
-def _dent_test(change, tmp_path, decider=None, approver=None):
+def _dent_test(change, tmp_path, decider=None, approver=None, planner=None):
     from recovery.agent.loop import DentTest
     from recovery.agent.measure import ScriptedMeasure
     from recovery.agent.rehearse import PlannedPauseSim
@@ -184,7 +205,8 @@ def _dent_test(change, tmp_path, decider=None, approver=None):
     tools = PrinterTools(pr, p)
     test = DentTest(person=lambda: pr.user_change(change), measure=ScriptedMeasure(change))
     gate = ActionGate(tools, approver or AutoApprover(), log=lambda *a: None)
-    res = run_agent(tools, decider or RuleDecider(), gate, out_dir=str(tmp_path), dent_test=test, log=lambda *a: None)
+    res = run_agent(tools, decider or RuleDecider(), gate, out_dir=str(tmp_path), dent_test=test, log=lambda *a: None,
+                    planner=planner)
     return p, nom, pr, res
 
 
@@ -298,9 +320,11 @@ def test_gap_fill_closes_the_middle_of_the_trays_thin_wall():
 
 
 def test_correction_gcode_retracts_and_drops_the_bed_for_every_travel():
-    from recovery.printer.bambu import resume_gcode
+    from recovery.printer.bambu import FOOTER, resume_gcode
     nom = get_part("parts/print/water-tray/water-tray.yaml").layers()
-    lines = resume_gcode(nom[30:32], 0.2, 30, (128.0, 128.0)).splitlines()
+    gc = resume_gcode(nom[30:32], 0.2, 30, (128.0, 128.0))
+    assert gc.endswith(FOOTER)
+    lines = gc[:-len(FOOTER)].splitlines()                             # the layers, without the end/park code
     travels = [i for i, l in enumerate(lines) if l.startswith("G0 ")]
     assert travels
     for i in travels:
@@ -415,3 +439,165 @@ def test_dent_depth_is_typed_and_evidence_is_shown():
                      function_if_continue=dict(features=[]))
     text = _summary(situation, dict(source="rules", action="resume", reason="x"))
     assert "/r/b.png" in text and "/r/c.png" in text and "check the images" in text
+
+
+# ---------------------------------------------------------------- the LLM plans the correction
+def _scripted_planner(replies, name="llm"):
+    from recovery.agent.planner import LLMFixPlanner
+    prompts = []
+
+    def complete(system, user):
+        prompts.append(user)
+        r = replies[len(prompts) - 1]
+        if isinstance(r, Exception):
+            raise r
+        return r
+    return LLMFixPlanner(complete, name=name), prompts
+
+
+def test_llm_planned_fix_is_checked_and_a_failing_plan_goes_back_with_its_reasons(tmp_path):
+    planner, prompts = _scripted_planner(['{"fade_layers": 1, "reason": "return at once"}',
+                                          '{"fade_layers": 6, "reason": "gentler"}'])
+    p, nom, pr, res = _dent_test("dent 0 -10 3", tmp_path, planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert res["events"][0]["action"] == "correct" and fix["fade_layers"] == 6 and fix["planned_by"] == "llm"
+    assert [a["passes"] for a in fix["attempts"]] == [False, True]
+    assert "hang over air" in prompts[1] and '"fade_layers": 1' in prompts[1]      # the failure was fed back
+    truth = check(pr.printed, nom, p.spec, p.layer_h)                              # the shape actually printed
+    assert res["outcome"] == "finished" and truth.ok, truth.violations
+    assert res["planned_by"] == ["llm"] and (tmp_path / res["run"].split("/")[-1] / "planner_transcript.json").exists()
+
+
+def test_llm_planner_unavailable_or_never_passing_falls_back_to_the_search(tmp_path):
+    planner, _ = _scripted_planner([RuntimeError("no key")])
+    _, _, _, res = _dent_test("dent 0 -10 3", tmp_path, planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert fix["planned_by"] == "llm->search" and fix["fade_layers"] == 10
+    planner, _ = _scripted_planner(['{"fade_layers": 1}'] * 3)
+    _, _, _, res = _dent_test("dent 0 -10 3", tmp_path / "b", planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert fix["planned_by"] == "llm->search" and len(fix["attempts"]) == 3
+
+
+def test_plan_fix_auto_uses_the_llm_only_with_an_llm_decider():
+    from recovery.agent.cli import make_planner
+    from recovery.agent.planner import LLMFixPlanner, SearchPlanner
+    assert isinstance(make_planner("auto", RuleDecider()), SearchPlanner)
+    assert isinstance(make_planner("auto", LLMDecider(lambda s, u: "", name="x")), LLMFixPlanner)
+    assert isinstance(make_planner("search", LLMDecider(lambda s, u: "", name="x")), SearchPlanner)
+    with pytest.raises(SystemExit):
+        make_planner("llm", RuleDecider())
+
+
+# ---------------------------------------------------------------- the LLM writes the G-code of the changed layers
+def _protocol_gcode(ctx):
+    """A correct model reply: the per-path recipe in gcode_writer.SYSTEM, followed exactly."""
+    import math
+    from recovery.agent.gcode_writer import RETRACT, ZHOP
+    z, out = ctx["z"], []
+    for p in ctx["paths"]:
+        pts = p["points"]
+        out += [f"G1 E-{RETRACT} F1800", f"G1 Z{z + ZHOP:.3f} F600", f";TYPE:{p['feature']}",
+                f"G0 X{pts[0][0]:.3f} Y{pts[0][1]:.3f} F7200", f"G1 Z{z:.3f} F600", f"G1 E{RETRACT} F1800"]
+        out += [f"G1 X{b[0]:.3f} Y{b[1]:.3f} E{math.hypot(b[0] - a[0], b[1] - a[1]) * p['e_per_mm']:.5f} F1800"
+                for a, b in zip(pts[:-1], pts[1:])]
+    return "\n".join(out)
+
+
+def _gcode_planner(write_reply, fades=('{"fade_layers": 10, "reason": "gentle"}',)):
+    from recovery.agent.gcode_writer import LLMGcodeWriter
+    from recovery.agent.planner import LLMFixPlanner
+    asked = []
+
+    def plan(system, user):
+        asked.append(user)
+        return fades[min(len(asked), len(fades)) - 1]
+    writer = LLMGcodeWriter(lambda s, u: write_reply(json.loads(u)), name="llm")
+    return LLMFixPlanner(plan, name="llm", writer=writer), asked
+
+
+def test_llm_written_gcode_is_checked_read_back_and_sent(tmp_path):
+    planner, _ = _gcode_planner(lambda ctx: json.dumps({"gcode": _protocol_gcode(ctx)}))
+    p, nom, pr, res = _dent_test("dent 0 -10 3", tmp_path, planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert res["events"][0]["action"] == "correct"
+    assert fix["gcode_by"].startswith("10/10 changed layers written by llm")
+    assert all(l["by"] == "llm" and l["attempts"] == 1 for l in fix["gcode_layers"])
+    saved = open(fix["gcode"]).read()                                   # the file that would be uploaded
+    assert saved.count(";LAYER_CHANGE") == 30 and "; --- original layers ---" in saved
+    from recovery import gcode as G
+    assert len(G.gcode_to_layers(saved, origin=p.origin)) == 30
+    truth = check(pr.printed, nom, p.spec, p.layer_h)                   # the tray as printed holds water
+    assert res["outcome"] == "finished" and truth.ok, truth.violations
+
+
+def test_unsafe_llm_gcode_never_reaches_the_printer(tmp_path):
+    bad = "G28\nG1 X0 Y0 E5 F1800"                                       # homes, extrudes off the part
+    planner, _ = _gcode_planner(lambda ctx: json.dumps({"gcode": bad}))
+    p, nom, pr, res = _dent_test("dent 0 -10 3", tmp_path, planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert fix["gcode_by"].startswith("0/10") and all(l["by"] == "our writer" and l["attempts"] == 3
+                                                      for l in fix["gcode_layers"])
+    assert "G28" not in open(fix["gcode"]).read()
+    assert res["outcome"] == "finished" and check(pr.printed, nom, p.spec, p.layer_h).ok
+
+
+def test_layer_check_names_each_unsafe_line():
+    from recovery.agent.gcode_writer import check_layer, layer_context
+    p = get_part("parts/print/water-tray/water-tray.yaml")
+    lay = p.layers()[40]
+    jobs, ctx = layer_context(lay, 41, p.layer_h, p.origin)
+    good = _protocol_gcode(ctx)
+    assert check_layer(good, lay, jobs, p.layer_h, p.origin) == []
+    z = ctx["z"]
+    for line, says in (("G28", "not allowed"), ("M104 S0", "not allowed"), (f"G1 Z{z - 1:.3f}", "neither the layer height"),
+                       ("G1 X500 Y500 F7200", "outside the part"), ("G1 E3 F1800", "at most 1 mm")):
+        assert any(says in m for m in check_layer(good + "\n" + line, lay, jobs, p.layer_h, p.origin)), line
+    lifted = good.replace(f"G1 Z{z:.3f} F600", f"G1 Z{z + 0.4:.3f} F600")    # never comes back down
+    assert any("while not at the layer height" in m for m in check_layer(lifted, lay, jobs, p.layer_h, p.origin))
+    doubled = "\n".join(l.replace(" E0.0", " E0.1") for l in good.splitlines())
+    assert any("E per mm" in m or "total extrusion" in m for m in check_layer(doubled, lay, jobs, p.layer_h, p.origin))
+
+
+def test_original_layers_are_copied_only_when_it_is_safe():
+    from recovery.agent.gcode_writer import original_layers
+    layers = "".join(f"; CHANGE_LAYER\n; Z_HEIGHT: {0.2 * (i + 1):.1f}\nG1 Z{0.2 * (i + 1):.1f}\nG1 X1 Y1 E0.1\n"
+                     for i in range(5))
+    text = "M83\n" + layers + "; MACHINE_END_GCODE_START\nG1 Z100\n"
+    tail = original_layers(text, 3)
+    assert tail.startswith("; CHANGE_LAYER\n; Z_HEIGHT: 0.8") and tail.count("CHANGE_LAYER") == 2 and "Z100" not in tail
+    assert original_layers("M83\n" + layers, 3) is None                         # no end marker: not sure where to cut
+    assert original_layers("M82\n" + layers + "; MACHINE_END_GCODE_START\n", 3) is None      # absolute E
+    assert original_layers(text.replace("G1 X1 Y1 E0.1", "G28", 1).replace("; Z_HEIGHT: 0.2", "", 1), 0) is None
+    assert original_layers(None, 3) is None
+
+
+def test_usage_counts_tokens_and_cost_per_step():
+    from recovery.agent.usage import Usage, labelled
+    u = Usage()
+    u.record("gpt-4.1-mini", "decide", 1_000_000, 0)
+    u.record("gpt-4.1-mini-2025-04-14", "write G-code", 0, 1_000_000)
+    u.record("some-new-model", "plan", 10, 10)
+    t = u.totals()
+    assert t["by_step"]["decide"]["cost_usd"] == 0.4 and t["by_step"]["write G-code"]["cost_usd"] == 1.6
+    assert t["by_step"]["plan"]["cost_usd"] is None and t["total"]["cost_usd"] is None and t["total"]["calls"] == 3
+    seen = []
+
+    def complete(system, user, label=None):
+        seen.append(label)
+        return "{}"
+    complete.counts_usage = True
+    labelled(labelled(complete, "decide"), "plan")("s", "u")
+    assert seen == ["plan"]
+
+
+def test_gcode_mode_keeps_the_fix_short_enough_to_write():
+    planner, asked = _gcode_planner(lambda ctx: json.dumps({"gcode": _protocol_gcode(ctx)}),
+                                    fades=('{"fade_layers": 30}', '{"fade_layers": null}', '{"fade_layers": 10}'))
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        from pathlib import Path
+        _, _, _, res = _dent_test("dent 0 -10 3", Path(d), planner=planner)
+    fix = res["events"][0]["situation"]["correction"]
+    assert fix["fade_layers"] == 10 and [a["passes"] for a in fix["attempts"]] == [False, False, True]
+    assert "not allowed: use an integer from 1 to 15" in asked[1]
