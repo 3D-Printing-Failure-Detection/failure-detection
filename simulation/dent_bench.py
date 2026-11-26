@@ -29,10 +29,13 @@ from recovery.geometry.spec import check
 from recovery.parts import get_part
 
 PARTS = ("parts/print/water-tray/water-tray.yaml", "parts/cup.yaml", "parts/mug.yaml")
-POLICIES = ("ignore", "scrap", "agent", "llm", "llm_plan", "llm_gcode")
+POLICIES = ("ignore", "scrap", "agent", "llm", "llm_plan", "llm_gcode", "llm_prog", "cascade_prog")
 # llm        OpenAI decides (resume / correct / stop); the correction comes from the search, as for "agent"
 # llm_plan   OpenAI decides and proposes the correction (fade length), the checks accept or reject it
 # llm_gcode  as llm_plan, and a model writes the changed layers' G-code; the sim prints it read back
+# llm_prog   as llm_plan, and the model writes ONE program that writes those layers (program-aided, sandboxed)
+# cascade_prog  llm_prog, but the decision goes to the model only when the checks leave it open
+#            (recovery/agent/deciders.ambiguity); otherwise the rules decide
 DEPTHS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
 
 
@@ -75,7 +78,26 @@ def cases(n, seed=0):
     return out
 
 
-def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None):
+class CachedMeasure:
+    """The same measurement for every policy of a case: the frames are rendered with the case's seed, so the
+    camera measurement is deterministic; it is computed once and kept on disk (the fit takes ~25 s)."""
+
+    def __init__(self, inner, path):
+        self.inner, self.path, self.evidence = inner, Path(path), None
+
+    def __call__(self, tools):
+        import pickle
+        if self.path.exists():
+            new, desc, self.evidence = pickle.loads(self.path.read_bytes())
+            return new, desc
+        new, desc = self.inner(tools)
+        self.evidence = getattr(self.inner, "evidence", None)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(pickle.dumps((new, desc, self.evidence)))
+        return new, desc
+
+
+def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None, cache_dir=None):
     """One case under one policy -> a result row. keep (a dict) also gets the sim, the agent's result and the
     nominal layers, for the videos."""
     p = get_part(c["part"])
@@ -88,10 +110,12 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None):
         depth = float(c["change"].split()[3]) if c["change"].startswith("dent") else 1.5
         M = FitSideViewMeasure if measure == "fit" else SideViewMeasure
         m = M(dent_ckpt, depth=lambda wall, x, y: depth)
+        if cache_dir:
+            m = CachedMeasure(m, Path(cache_dir) / f"{c['id']:04d}_{c['pause']}_{measure}.pkl")
     applied = {}
     test = DentTest(person=lambda: applied.setdefault("new", pr.user_change(c["change"])), measure=m)
     usage, planner = None, None
-    if policy.startswith("llm"):
+    if policy.startswith("llm") or policy == "cascade_prog":
         from recovery.agent.cli import GCODE_MODEL, OPENAI_MODEL, load_dotenv, make_decider, make_planner
         from recovery.agent.deciders import openai_complete
         from recovery.agent.usage import Usage
@@ -99,12 +123,15 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None):
         load_dotenv()
         usage = Usage()
         dec = make_decider("openai", openai_model=OPENAI_MODEL, usage=usage)
-        kind = dict(llm="search", llm_plan="llm", llm_gcode="gcode")[policy]
+        kind = dict(llm="search", llm_plan="llm", llm_gcode="gcode", llm_prog="program", cascade_prog="program")[policy]
         gc = None
-        if kind == "gcode":
+        if kind in ("gcode", "program"):
             gc = (openai_complete("https://api.openai.com", GCODE_MODEL, timeout=600,
                                   api_key=os.environ["OPENAI_API_KEY"], usage=usage), f"openai:{GCODE_MODEL}")
         planner = make_planner(kind, dec, gc)
+        if policy == "cascade_prog":
+            from recovery.agent.deciders import CascadeDecider
+            dec = CascadeDecider(dec)
     else:
         dec = RuleDecider() if policy == "agent" else Fixed(policy)
     gate = ActionGate(tools, AutoApprover(), log=lambda *a: None)
@@ -123,6 +150,9 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None):
         extra["fade"] = corr.get("fade_layers")
         extra["gcode_by"] = corr.get("gcode_by")
         extra["reason"] = (e.get("recommendation") or {}).get("reason")
+        extra["escalated"] = (e.get("recommendation") or {}).get("escalated")
+        gb = corr.get("gcode_layers") or []
+        extra["gcode_layers_by_model"] = sum(1 for q in gb if q.get("by") != "our writer") if gb else None
     if usage is not None:
         extra["llm"] = usage.totals()["total"]
     described = res["events"][0]["situation"]["observation"].get("described") if res["events"] else None
@@ -172,6 +202,7 @@ def main(argv=None):
     ap.add_argument("--ids", type=int, nargs="*", help="only these case ids")
     ap.add_argument("--dent-model", default="runs/dent")
     ap.add_argument("--out", default="results/dent_bench")
+    ap.add_argument("--cache-measure", action="store_true", help="measure each case once, share it across policies")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -192,7 +223,8 @@ def main(argv=None):
                     if (c["id"], pol, meas) in done:
                         continue
                     try:
-                        r = run_case(c, pol, meas, out / "runs" / f"{c['id']:03d}_{meas}_{pol}", a.dent_model)
+                        r = run_case(c, pol, meas, out / "runs" / f"{c['id']:03d}_{meas}_{pol}", a.dent_model,
+                                     cache_dir=out / "measure_cache" if a.cache_measure else None)
                     except Exception as e:                       # keep going; the row records the error
                         r = dict(c, policy=pol, measure=meas, outcome="error", error=f"{type(e).__name__}: {e}")
                     rows.append(r)

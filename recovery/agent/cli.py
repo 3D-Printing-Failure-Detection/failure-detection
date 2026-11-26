@@ -25,6 +25,7 @@ import yaml
 from ..parts import Part, get_part
 from ..loop.llm import MODEL as CLAUDE_MODEL
 from .deciders import LLMDecider, RuleDecider, openai_complete
+from .gcode_program import LLMGcodeProgramWriter
 from .gcode_writer import LLMGcodeWriter
 from .planner import LLMFixPlanner, SearchPlanner
 from .usage import Usage
@@ -83,10 +84,11 @@ def add_decider_arguments(p):
                    "or qwen3:8b (~5 GB, better) on 16 GB machines")
     p.add_argument("--endpoint", default="http://127.0.0.1:11434", help="local OpenAI-compatible server")
     p.add_argument("--claude-model", default=CLAUDE_MODEL)
-    p.add_argument("--plan-fix", default="auto", choices=["auto", "llm", "gcode", "search"],
+    p.add_argument("--plan-fix", default="auto", choices=["auto", "llm", "gcode", "program", "search"],
                    help="who designs a correction: the decider's language model proposes it and the checks "
                         "verify it (llm); the same, and the model also writes the G-code of the changed layers, "
-                        "each one checked and read back (gcode); or the automatic search over fade lengths "
+                        "each one checked and read back (gcode); the model writes one program that writes "
+                        "those layers, run in a sandbox and checked the same way (program); or the automatic search over fade lengths "
                         "(search). auto = llm whenever --decider is a language model, else search")
     p.add_argument("--gcode-model", default=GCODE_MODEL, help="OpenAI model that writes the G-code with "
                    "--plan-fix gcode (with --decider claude or local, the decider's own model writes it)")
@@ -150,14 +152,14 @@ def make_decider(kind, local_model="qwen3:1.7b", endpoint="http://127.0.0.1:1143
 def make_planner(kind, decider, gcode_complete=None):
     """search, or the decider's own language model (first in its chain) proposing the plan;
     with kind "gcode" a model (gcode_complete, else the decider's) also writes the G-code."""
-    if kind in ("llm", "gcode") and not isinstance(decider, LLMDecider):
+    if kind in ("llm", "gcode", "program") and not isinstance(decider, LLMDecider):
         raise SystemExit(f"--plan-fix {kind} needs a language-model decider (--decider openai, claude, local or auto)")
     if kind == "search" or not isinstance(decider, LLMDecider):
         return SearchPlanner()
     writer = None
-    if kind == "gcode":
+    if kind in ("gcode", "program"):
         complete, name = gcode_complete or (decider.complete, decider.name)
-        writer = LLMGcodeWriter(complete, name=name)
+        writer = (LLMGcodeProgramWriter if kind == "program" else LLMGcodeWriter)(complete, name=name)
     return LLMFixPlanner(decider.complete, name=decider.name, writer=writer)
 
 
@@ -306,7 +308,7 @@ def main(a):
         usage = Usage()
         decider = make_decider(a.decider, a.local_model, a.endpoint, a.claude_model, a.openai_model, usage=usage)
         gcode_complete = None
-        if a.plan_fix == "gcode" and decider.name.startswith("openai:"):
+        if a.plan_fix in ("gcode", "program") and decider.name.startswith("openai:"):
             gcode_complete = (openai_complete("https://api.openai.com", a.gcode_model, timeout=600,
                                               api_key=os.environ["OPENAI_API_KEY"], usage=usage), f"openai:{a.gcode_model}")
         return run_agent(tools, decider, gate, out_dir=a.out, monitor=monitor, dent_test=test,

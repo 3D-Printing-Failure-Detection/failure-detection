@@ -11,6 +11,8 @@ Short version first, details below.
 | Can the agent save a damaged print by changing the G-code? | In sim, yes: with an exact measurement of the dent, **133/150** parts work (ignore: 78/150), none ruined (main's narrower dent; was 134/150 with the old wider dent) | **good** |
 | ...when the camera has to measure the dent? | **128/150** work after fitting rendered dents to the camera frame; 6 finish defective, 2 good parts lost | **good (in sim)** |
 | Can an LLM (OpenAI) run the recovery instead of the rule? | Yes: gpt-4.1-mini deciding and planning the fix gets the same 128/150; gpt-5.4-mini wrote the corrected G-code for all 20 tray corrections, all work. $3 for the whole run | **good (in sim)** |
+| 100 failures (prints that would be ruined): detected? recovered? | Detected **97 %**; recovered (part works) **72 %**, i.e. 72 of 76 dents; 21 of 24 pokes stopped (can't be fixed); **93 %** handled the right way. LLM cost **$0.0036 per failure** | **good (in sim)** |
+| Cheaper way to call the LLM? | The LLM writes one checked *program* that writes the G-code (PAL / Code as Policies), instead of typing every layer: same results, **29× cheaper**, **43× fewer output tokens**, works on all parts. Plus a cascade that asks the LLM only when the checks don't settle the case | **good** |
 | Recovery on the real printer? | Not tested (no network access to the printer; the real recordings are spaghetti/detach, which can't be saved anyway) | **open** |
 
 ## 1. The real data
@@ -191,6 +193,73 @@ measures it, the check finds the tray would leak, and the LLM agent decides to c
 the new G-code. Keep printing leaks; the agent's tray holds water. `videos/real_to_sim_to_real.mp4`: the
 detection pipeline.
 
+## 4b. 100 failures, and optimizing how the agent calls the LLM (`results/failure_bench/`)
+
+**Setup.** Random cases are drawn (tray, cup, mug; dent 0.5-5 mm or a poke; pause at 30-75 % height). Each
+is screened by printing it on with nobody acting ("ignore", exact change), and kept only if the part would
+not work. The first 100 such cases (76 dents, 24 pokes) are then run with every agent. The camera measures
+the change (fit), computed once per case and shared by all agents.
+
+| Agent | Detected | Recovered (works) | Stopped | Still ruined | LLM calls | LLM cost |
+|---|---|---|---|---|---|---|
+| Rule | 97 | 72 | 21 | 7 | 0 | - |
+| LLM decides + writes the G-code as a program (`llm_prog`) | 97 | **72** | 21 | 7 | 330 | **$0.36** |
+| Cascade: LLM only on ambiguous cases + program (`cascade_prog`) | 97 | **72** | 21 | 7 | **253** (25 decisions) | **$0.27** |
+
+- Every stop is a poke; a hole can't be printed over.
+- What still fails is measurement:
+  - 3 pokes are not seen (in 1 of them the detector saw it, but the fit said "no change");
+  - 4 mug dents next to the handle are located on the wrong side, so the fix goes in the wrong place.
+
+**Program-aided G-code** (`recovery/agent/gcode_program.py`):
+- The idea comes from PAL (Gao et al. 2023), Program of Thoughts (Chen et al. 2022) and Code as Policies
+  (Liang et al. 2023).
+- The LLM writes `write_layer(layer)` once per correction, and an isolated sandbox runs it on every
+  changed layer. The sandbox has:
+  - no imports and no `_` names;
+  - whitelisted builtins plus `math`;
+  - CPU, memory and time limits.
+- The checks are unchanged:
+  - the per-layer safety check;
+  - read-back against the plan (≥95 % IoU);
+  - the function check, then the file check.
+- Failing code goes back to the LLM with the problems (Self-Debug, Chen et al. 2023; Reflexion, Shinn et
+  al. 2023).
+
+| Same 50 trays | LLM types each layer (`llm_gcode`) | LLM writes a program (`llm_prog`) |
+|---|---|---|
+| Parts that work | 45 | 45 |
+| LLM-written layers accepted | 284 / 546 (capped at 15 per fix) | 453 / 546 (every changed layer) |
+| Calls / output tokens / cost | 384 / 547 k / $2.81 | 106 / 12.6 k / **$0.10** |
+
+On the 100 failures, the program writer handled all 76 corrections (3,332 layers on tray, cup and mug).
+- Every layer passed.
+- 61 programs passed first time, and 15 after one round of feedback.
+- The fallback writer was never needed.
+
+The old per-layer writer failed the checks on the mug.
+
+**Cascade decider** (`CascadeDecider`, `ambiguity()` in `recovery/agent/deciders.py`):
+- The literature behind it: FrugalGPT (Chen et al. 2023), AutoMix (Aggarwal et al. 2023), KnowNo
+  (Ren et al. 2023) and LLM-Modulo (Kambhampati et al. 2024).
+- The rule decides when the verifiers settle the case. The LLM is asked only when:
+  - the evidence is near the detection threshold;
+  - the detector and the fit disagree;
+  - an overhang or leak is within a margin of its limit;
+  - the only passing fix keeps < 85 % of the design.
+- The motivation: on 150 prints the LLM never disagreed with the rule, so asking it every time buys
+  nothing.
+- **Result:**
+  - It escalated 25 / 100: 11 near-limit overhangs, 12 detector-vs-fit disagreements, 2 with weak evidence only.
+  - Outcomes are identical; LLM decisions drop 100 → 25, and cost $0.36 → $0.27.
+  - It flagged 3 of the 7 cases that end up ruined (pokes), but the LLM, seeing the same measurement,
+    resumed. The next gain is in measurement (e.g. a second view when escalated), not the decider.
+
+**Bug found and fixed in this run:**
+- `run_case` built the LLM agent only for policy names starting with `llm`, so the first `cascade_prog`
+  run silently fell back to "scrap" (98 / 100 stopped).
+- Those rows are kept in `rows.with_broken_cascade.jsonl`, and the policy was re-run after the fix.
+
 ## 5. Is it looking good or bad?
 
 **Good:**
@@ -227,6 +296,7 @@ python -m simulation.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz 
 python -m simulation.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
 python -m simulation.dent_bench --n 150 --measure truth camera fit --out results/dent_bench
 bash simulation/run_dent_bench_v2.sh                           # narrower dent + LLM policies (needs OPENAI_API_KEY in .env)
+bash simulation/run_failure_bench.sh                           # 100 failures; program vs per-layer G-code on 50 trays
 python simulation/videos/make_story_video.py && python simulation/videos/make_pipeline_video.py
 ```
 

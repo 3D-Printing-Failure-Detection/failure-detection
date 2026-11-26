@@ -151,3 +151,68 @@ class LLMDecider:
     def full_transcript(self):
         """This decider's records plus those of any LLM fallback behind it."""
         return self.transcript + getattr(self.fallback, "full_transcript", [])
+
+
+def ambiguity(situation: dict, options: list) -> list:
+    """Why the checks alone do not settle the decision (empty = they do, and the rules' answer stands).
+
+    The rules are a function of the verifiers' output: resume if the part passes, correct if a correction
+    passes, else stop. Where the verifiers are trustworthy that answer is the right one, and a language model
+    can only agree (it did, on all 150 benchmark prints). It is worth asking only where their inputs are
+    shaky or the options trade something off:
+      - the camera evidence is weak (changed area close to the detection threshold), or the detector and
+        the fit disagree on whether anything changed at all;
+      - a check passes or fails by a small margin (capacity, overhang);
+      - the only passing correction is far from the design (low fidelity), so "stop" is a real alternative."""
+    why = []
+    o = situation.get("observation") or {}
+    ev = (o.get("evidence") or {}).get("detector") or ""
+    if "close to the threshold" in ev:
+        why.append("camera evidence close to the detection threshold")
+    d = o.get("described") or ""
+    det_none = "side view): none" in d
+    fit_none = "fit: no change" in d
+    if "fit" in d and det_none != fit_none:
+        why.append("detector and fit disagree on whether anything changed")
+    for f in (situation.get("function_if_continue") or {}).get("features", []):
+        m = f.get("metrics") or {}
+        if m.get("max_overhang_mm2") is not None and 0.7 * 6 <= m["max_overhang_mm2"] <= 1.3 * 6:
+            why.append(f"overhang {m['max_overhang_mm2']:.1f} mm2 is close to the 6 mm2 limit")
+        if m.get("leak_mm2") is not None and 0 < m["leak_mm2"] < 1.0:
+            why.append(f"leak area {m['leak_mm2']:.2f} mm2 is marginal")
+    corr = situation.get("correction") or {}
+    if corr and (corr.get("fidelity") or 1) < 0.85:
+        why.append(f"the correction keeps only {corr['fidelity']:.0%} of the design")
+    return why
+
+
+class CascadeDecider:
+    """Selective escalation (a model cascade: FrugalGPT, Chen et al. 2023; AutoMix, Aggarwal et al. 2023;
+    "ask for help when uncertain": KnowNo, Ren et al. 2023): the rules decide when the verifiers settle
+    the question, the language model is called only when `ambiguity` finds a reason. Every decision
+    records which tier made it and why."""
+
+    def __init__(self, llm, rule=None, escalate=ambiguity, name=None):
+        self.llm, self.rule, self.escalate = llm, rule or RuleDecider(), escalate
+        self.name = name or f"cascade({getattr(llm, 'name', 'llm')})"
+        self.transcript = []
+
+    def decide(self, situation: dict, options: list) -> dict:
+        why = self.escalate(situation, options)
+        if why:
+            out = self.llm.decide(situation, options)
+            out["escalated"] = why
+        else:
+            out = self.rule.decide(situation, options)
+            out["escalated"] = []
+            out["source"] = f"{out['source']} (no escalation)"
+        self.transcript.append(dict(escalated=why, decision=out))
+        return out
+
+    @property
+    def complete(self):
+        return self.llm.complete
+
+    @property
+    def full_transcript(self):
+        return getattr(self.llm, "full_transcript", [])
