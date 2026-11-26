@@ -6,8 +6,8 @@ earlier, the camera view now (both cropped to a fixed square around the part, wh
 in every print) and a fixed box where the part is, standing in for the plan outline. Same 7-channel input
 and network as the sim model (recovery/models/p1s_layer.py), so the sim weights can be used directly.
 
-    python -m recovery.real_fewshot prepare            # data/real/frames/* -> data/real/samples.npz
-    python -m recovery.real_fewshot run                # zero-shot + two fine-tunes -> results/real_fewshot/
+    python -m simulation.real_fewshot prepare            # data/real/frames/* -> data/real/samples.npz
+    python -m simulation.real_fewshot run                # zero-shot + two fine-tunes -> results/real_fewshot/
 """
 import argparse
 import glob
@@ -20,9 +20,9 @@ import numpy as np
 import torch
 import torch.nn.functional as Fn
 
-from .models.dent import SIZE, STORE, to_tensor
-from .models.nets import device, seg_logits
-from .models import p1s_layer as PL
+from recovery.models.dent import SIZE, STORE, to_tensor
+from recovery.models.nets import device, seg_logits
+from recovery.models import p1s_layer as PL
 
 REAL = Path("data/real")
 CAM_W, CAM_H = 1280, 720

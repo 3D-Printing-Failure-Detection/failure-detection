@@ -9,16 +9,16 @@ What the real recordings showed (docs: results/real_fewshot) and how this genera
 - failures seen on the real printer: SPAGHETTI (strands curling off the top and falling around the part)
   and DETACH (the part knocked loose, dragged and tipped, strands from the nozzle); collapse, shift and
   under-extrusion from recovery/deform.py are kept at lower weight;
-- the sample is exactly the real test's input (recovery/real_fewshot.py): a fixed square crop at the bed
+- the sample is exactly the real test's input (simulation/real_fewshot.py): a fixed square crop at the bed
   centre, the frame a few layers earlier (head elsewhere), now, and the same fixed box as guide. Some
   pairs have the bed in a different place in the earlier frame (start of print), labelled by the current
   frame, as on the real printer.
 
-    python -m recovery.p1s_realvid_data gen --n 6000 --out data/p1s_realvid
-    python -m recovery.p1s_realvid_data build --data data/p1s_realvid
-    python -m recovery.p1s_realvid_data train --crops data/p1s_realvid/crops.npz --out runs/p1s_realvid
+    python -m simulation.p1s_realvid_data gen --n 6000 --out data/p1s_realvid
+    python -m simulation.p1s_realvid_data build --data data/p1s_realvid
+    python -m simulation.p1s_realvid_data train --crops data/p1s_realvid/crops.npz --out runs/p1s_realvid
 """
-from . import p1s_view as V                 # first: selects the EGL backend before MuJoCo loads
+from recovery import p1s_view as V                 # first: selects the EGL backend before MuJoCo loads
 
 import argparse
 import json
@@ -32,13 +32,13 @@ import numpy as np
 from shapely.geometry import Point
 from shapely.prepared import prep
 
-from .deform import random_failure
-from .types import Layer
-from .p1s_dent_data import FILAMENTS, PLATES, _jitter_rgb, _round_and_wobble, clean_mask
-from .p1s_layer_data import (CACHE_PARTS, TASKS_PER_WORKER, _nominal, default_parts, printed_stack,
+from recovery.deform import random_failure
+from recovery.types import Layer
+from recovery.p1s_dent_data import FILAMENTS, PLATES, _jitter_rgb, _round_and_wobble, clean_mask
+from recovery.p1s_layer_data import (CACHE_PARTS, TASKS_PER_WORKER, _nominal, default_parts, printed_stack,
                              safe_workers, stack_bounds)
 from .real_fewshot import PART_C, PART_SIDE, guide_box
-from .models.dent import STORE
+from recovery.models.dent import STORE
 
 FAILURES = ("spaghetti", "detach", "collapse", "shift", "under_extrusion")   # 5 -> same net shape as v3
 KINDS = ("ok",) + FAILURES
@@ -492,9 +492,9 @@ def train(crops, out_dir, init="runs/p1s_layer", epochs=12, bs=32, lr=1e-4, seed
     """Fine-tune the v3 sim model (or `init=None`: ImageNet MiT-b2) on this real-matched sim data. No real
     recording is used: the epoch is picked on the sim val split."""
     import torch
-    from .models import p1s_layer as PL
-    from .models.dent import to_tensor
-    from .models.nets import device, seg_logits
+    from recovery.models import p1s_layer as PL
+    from recovery.models.dent import to_tensor
+    from recovery.models.nets import device, seg_logits
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
     d = PL.load_crops(crops)

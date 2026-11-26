@@ -181,14 +181,14 @@ def test_agent_catches_a_failing_print_from_the_camera_view(tmp_path):
 
 
 def test_fit_places_the_dent_where_it_is_and_the_correction_then_works(tmp_path):
-    """The detector puts this back-wall dent on the front wall (case 57 of recovery/eval/dent_bench); fitting
+    """The detector puts this back-wall dent on the front wall (case 57 of simulation/dent_bench); fitting
     rendered candidate changes to the before/after frames finds the right wall, and the corrected tray holds
     water."""
     from pathlib import Path
     ckpt = Path("runs/dent")
     if not (ckpt / "model.pt").exists():
         pytest.skip("no trained dent detector at runs/dent (python -m recovery.models.dent train ...)")
-    from recovery.eval.dent_bench import run_case
+    from simulation.dent_bench import run_case
     c = dict(id=57, part=TRAY, pause=36, change="dent -12.4 99.2 4")
     r = run_case(c, "agent", "fit", tmp_path, str(ckpt))
     fit = r["described"].split("fit -> ")[-1].strip("'").split()

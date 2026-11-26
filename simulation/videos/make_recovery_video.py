@@ -1,5 +1,5 @@
 """Recovery demo video: the water tray is dented mid-print on the simulated P1S (camera fitted to the real
-printer, real-matched look from recovery/p1s_realvid_data.py). Left: resume as planned (ignore). Right:
+printer, real-matched look from simulation/p1s_realvid_data.py). Left: resume as planned (ignore). Right:
 the agent measures the dent, checks the function, writes new G-code that starts on the dented wall and
 returns to the original over 10 layers, and prints it. Each side: the chamber camera, and a cut through
 the dented wall (the G-code change, layer by layer). The end card shows the function check of both
@@ -13,7 +13,7 @@ import sys
 import textwrap
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from recovery import p1s_view as V                                            # noqa: E402  (EGL first)
@@ -26,10 +26,10 @@ from recovery.agent import ActionGate, AutoApprover, PrinterTools, RuleDecider, 
 from recovery.agent.loop import DentTest                                      # noqa: E402
 from recovery.agent.measure import ScriptedMeasure                            # noqa: E402
 from recovery.agent.rehearse import PlannedPauseSim                           # noqa: E402
-from recovery.eval.dent_bench import Fixed                                    # noqa: E402
+from simulation.dent_bench import Fixed                                    # noqa: E402
 from recovery.geometry.spec import check                                      # noqa: E402
 from recovery.parts import get_part                                           # noqa: E402
-from recovery.p1s_realvid_data import CAMERA, real_look, render                # noqa: E402
+from simulation.p1s_realvid_data import CAMERA, real_look, render                # noqa: E402
 
 W, H, FPS = 1920, 1080, 15
 BG, PANEL, TEXT, MUTED = (14, 17, 23), (26, 31, 40), (235, 238, 243), (140, 148, 160)
@@ -185,7 +185,7 @@ def main():
     ap.add_argument("--part", default="parts/print/water-tray/water-tray.yaml")
     ap.add_argument("--change", default="dent 0 -10 3")
     ap.add_argument("--pause", type=int, default=30)
-    ap.add_argument("--out", default=str(ROOT / "videos" / "sim_recovery_dent.mp4"))
+    ap.add_argument("--out", default=str(ROOT / "data" / "videos" / "sim_recovery_dent.mp4"))
     ap.add_argument("--layer-s", type=float, default=0.25)
     a = ap.parse_args()
     runs = {pol: simulate(a.part, a.change, a.pause, pol) for pol in ("ignore", "agent")}

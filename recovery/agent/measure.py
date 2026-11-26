@@ -119,7 +119,7 @@ class FitSideViewMeasure(SideViewMeasure):
     `fine_mm` near it. The depth of a dent is still typed by the person (the fit only places it).
 
     In the rehearsal the frames come from the same renderer, so this is an upper bound for the real
-    printer, where the rendered look only approximates the camera (fitted camera, recovery/p1s_realvid_data)."""
+    printer, where the rendered look only approximates the camera (fitted camera, simulation/p1s_realvid_data)."""
     name = "sideview+fit"
 
     def __init__(self, *args, step_mm=2.0, fine_mm=0.5, fit_depths=(1.5, 4.0), look=None, **kw):

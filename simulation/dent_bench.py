@@ -12,7 +12,7 @@ detector on the rendered before/after frames (kind, wall, position) with the tru
 on the real printer. The finished part is checked against its function spec on the shape actually
 printed (recovery/geometry/spec.py: closed walls, no leak between layers, capacity).
 
-    python -m recovery.eval.dent_bench --n 40 --measure truth camera --out results/dent_bench
+    python -m simulation.dent_bench --n 150 --measure truth fit --out results/dent_bench
 """
 import argparse
 import json
@@ -21,12 +21,12 @@ from pathlib import Path
 
 import numpy as np
 
-from ..agent import ActionGate, AutoApprover, PrinterTools, RuleDecider, run_agent
-from ..agent.loop import DentTest
-from ..agent.measure import FitSideViewMeasure, ScriptedMeasure, SideViewMeasure
-from ..agent.rehearse import PlannedPauseSim
-from ..geometry.spec import check
-from ..parts import get_part
+from recovery.agent import ActionGate, AutoApprover, PrinterTools, RuleDecider, run_agent
+from recovery.agent.loop import DentTest
+from recovery.agent.measure import FitSideViewMeasure, ScriptedMeasure, SideViewMeasure
+from recovery.agent.rehearse import PlannedPauseSim
+from recovery.geometry.spec import check
+from recovery.parts import get_part
 
 PARTS = ("parts/print/water-tray/water-tray.yaml", "parts/cup.yaml", "parts/mug.yaml")
 POLICIES = ("ignore", "scrap", "agent", "llm", "llm_plan", "llm_gcode")
@@ -75,7 +75,9 @@ def cases(n, seed=0):
     return out
 
 
-def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
+def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent", keep=None):
+    """One case under one policy -> a result row. keep (a dict) also gets the sim, the agent's result and the
+    nominal layers, for the videos."""
     p = get_part(c["part"])
     nom = p.layers()
     pr = PlannedPauseSim(nom, None, seed=c["id"], pause_at=c["pause"])
@@ -90,9 +92,9 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
     test = DentTest(person=lambda: applied.setdefault("new", pr.user_change(c["change"])), measure=m)
     usage, planner = None, None
     if policy.startswith("llm"):
-        from ..agent.cli import GCODE_MODEL, OPENAI_MODEL, load_dotenv, make_decider, make_planner
-        from ..agent.deciders import openai_complete
-        from ..agent.usage import Usage
+        from recovery.agent.cli import GCODE_MODEL, OPENAI_MODEL, load_dotenv, make_decider, make_planner
+        from recovery.agent.deciders import openai_complete
+        from recovery.agent.usage import Usage
         import os
         load_dotenv()
         usage = Usage()
@@ -109,6 +111,8 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
     t0 = time.time()
     res = run_agent(tools, dec, gate, out_dir=str(out_dir), dent_test=test, monitor=False, log=lambda *a: None,
                     planner=planner, usage=usage)
+    if keep is not None:
+        keep.update(sim=pr, res=res, nom=nom, part=p)
     actions = [e["action"] for e in res["events"]]
     extra = {}
     if res["events"]:

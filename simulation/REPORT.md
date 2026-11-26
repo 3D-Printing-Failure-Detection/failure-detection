@@ -1,6 +1,6 @@
 # Report: sim-trained failure detection on real P1S videos, and recovery in sim
 
-Branch `real-video-sim`. Short version first, details below.
+Short version first, details below.
 
 ## TL;DR
 
@@ -40,7 +40,7 @@ The model sees MuJoCo renders of the P1S chamber camera. To make them look like 
 - **Print:** the teal-green filament half the time, brims, the two real parts plus 160 random shapes.
 - **Failures as seen on the real printer:** spaghetti (strands piling around the part, one hanging from
   the nozzle) and detach (part knocked over and dragged), plus collapse, shift and under-extrusion.
-- **v5 fixes**, found by putting real and sim crops side by side (`docs/real-vs-sim.jpg`):
+- **v5 fixes**, found by putting real and sim crops side by side (`images/real-vs-sim.jpg`):
   darker, cooler plate; dimmer toolhead; blue-grey back wall with the white tag and frame pillars;
   frames with the bed lowered (start/end of a print); crop jitter for the remaining camera error;
   blur; no pink colour casts.
@@ -119,7 +119,7 @@ agent measures the change, checks whether the finished part would still work (cl
 between layers, holds enough water) and picks **resume**, **correct** (new G-code that starts on the
 dented wall and returns to the original shape over ~10 layers) or **stop**.
 
-Benchmark (`python -m recovery.eval.dent_bench`): 150 random cases on the water tray, cup and mug,
+Benchmark (`python -m simulation.dent_bench`): 150 random cases on the water tray, cup and mug,
 pause at 30-75 % height, dent 0.5-5 mm, poke through the wall, or nothing. Every finished part is checked
 on the shape actually printed.
 
@@ -186,10 +186,10 @@ rerun (the tables above are the old wider dent). Same 150 cases; "camera" is cam
   same for rule and LLM: mug dents read as pokes on the handle side, and pokes the camera doesn't see.
 - Total OpenAI spend: $2.98 for this run (+$4.12 for the earlier trials).
 
-**Video:** `videos/sim_recovery_dent.mp4` (33 s). A 3 mm dent in the tray's front wall at layer 30: on the
-left, resume as planned (leaks, 2.3 ml); on the right, the agent's new G-code (holds water, 5.2 ml). Each
-side shows the camera, and a cut through the wall layer by layer so you can see the new G-code bring the
-wall back.
+**Videos:** `videos/print_fail_recover.mp4`: a 3 mm dent in the tray's front wall at layer 30. The camera
+measures it, the check finds the tray would leak, and the LLM agent decides to correct, plans the fix and writes
+the new G-code. Keep printing leaks; the agent's tray holds water. `videos/real_to_sim_to_real.mp4`: the
+detection pipeline.
 
 ## 5. Is it looking good or bad?
 
@@ -220,15 +220,15 @@ wall back.
 ## Reproduce
 
 ```bash
-python -m recovery.real_fewshot prepare                      # real frames -> data/real/samples.npz
-python -m recovery.p1s_realvid_data gen --n 8000 --out data/p1s_realvid5
-python -m recovery.p1s_realvid_data build --data data/p1s_realvid5
-python -m recovery.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5
-python -m recovery.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
-python -m recovery.eval.dent_bench --n 150 --measure truth camera fit --out results/dent_bench
-bash data/logs/dent_bench_v2.sh                             # narrower dent + LLM policies (needs OPENAI_API_KEY in .env)
-python videos/make_recovery_video.py
+python -m simulation.real_fewshot prepare                      # real frames -> data/real/samples.npz
+python -m simulation.p1s_realvid_data gen --n 8000 --out data/p1s_realvid5
+python -m simulation.p1s_realvid_data build --data data/p1s_realvid5
+python -m simulation.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5
+python -m simulation.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
+python -m simulation.dent_bench --n 150 --measure truth camera fit --out results/dent_bench
+bash simulation/run_dent_bench_v2.sh                           # narrower dent + LLM policies (needs OPENAI_API_KEY in .env)
+python simulation/videos/make_story_video.py && python simulation/videos/make_pipeline_video.py
 ```
 
 Logs: `data/logs/p1s_realvid5.log`, `data/logs/dent_bench.log`. Results: `results/real_fewshot/`,
-`results/dent_bench/`. More detail: `docs/sim-to-real-and-recovery.md`.
+`results/dent_bench/`. More detail: `NOTES.md`.

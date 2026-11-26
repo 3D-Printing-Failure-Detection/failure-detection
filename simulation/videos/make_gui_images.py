@@ -14,9 +14,9 @@ import sys
 import textwrap
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "videos"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import make_recovery_video as RV                                              # noqa: E402  (EGL first)
 import cv2                                                                    # noqa: E402
@@ -24,7 +24,7 @@ import numpy as np                                                            # 
 import torch                                                                  # noqa: E402
 from PIL import Image, ImageDraw                                              # noqa: E402
 
-from recovery import real_fewshot as RF                                       # noqa: E402
+from simulation import real_fewshot as RF                                       # noqa: E402
 from recovery.models import p1s_layer as PL                                   # noqa: E402
 from recovery.models.dent import SIZE, STORE, to_tensor                       # noqa: E402
 from recovery.models.nets import seg_logits                                   # noqa: E402

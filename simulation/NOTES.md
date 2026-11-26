@@ -17,8 +17,8 @@ SUCCESS3 (good prints). Score: frame AUC on the 5 test videos; alarm = 5 flagged
 \*The alarm threshold comes from the 2 real training videos; with a threshold from sim alone every
 video raises a false alarm (AUC 0.69-0.72): real frames still look a bit stranger to the model than sim.
 
-v5 fixes (`recovery/p1s_realvid_data.py`), found by comparing real and sim crops side by side
-(`docs/real-vs-sim.jpg`): darker, cooler plate; dimmer toolhead; blue-grey back wall with the white tag
+v5 fixes (`simulation/p1s_realvid_data.py`), found by comparing real and sim crops side by side
+(`images/real-vs-sim.jpg`): darker, cooler plate; dimmer toolhead; blue-grey back wall with the white tag
 and frame pillars; frames with the bed lowered (start/end of print); crop jitter for the leftover camera
 fit error; blur; cool white balance; collapse/shift/under-extrusion weighted up.
 
@@ -28,7 +28,7 @@ small test: treat differences of a few hundredths in AUC as noise.
 
 ## 2. Recovery: dent mid-print, agent rewrites the G-code (sim)
 
-`python -m recovery.eval.dent_bench --n 150` (results/dent_bench). 150 random cases on the water tray,
+`python -m simulation.dent_bench --n 150` (results/dent_bench). 150 random cases on the water tray,
 the cup and the mug: a person pauses the print at 30-75 % height and dents a wall (0.5-5 mm) or pokes
 through it, or does nothing. The finished part is checked on the shape actually printed (closed walls,
 no leak between layers, capacity).
@@ -58,7 +58,7 @@ through the wall layer by layer.
 
 - **Real alarm:** score only the print area (the guide box), not the whole crop; the real Bambu
   toolhead was causing the false alarms. v5: AUC 0.89 -> 0.93, test videos right 2/5 -> 4/5
-  (`recovery/real_fewshot.py`, `scores(..., region="box")`). SUCCESS still false-alarms.
+  (`simulation/real_fewshot.py`, `scores(..., region="box")`). SUCCESS still false-alarms.
 - **Dent measurement:** `FitSideViewMeasure` (`--measure fit`) renders candidate dents and pokes
   and picks the one matching the before/after camera difference. Recovery benchmark, agent:
   97 -> 129 of 150 parts work (exact measurement: 134). Optimistic, since sim frames and fit
