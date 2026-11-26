@@ -8,8 +8,9 @@ Branch `real-video-sim`. Short version first, details below.
 |---|---|---|
 | Does a model trained only on simulation recognise real failures? | Frame by frame, mostly yes: AUC **0.89** on 5 real test videos (was 0.36 before matching the sim) | **good** |
 | Is it good enough to raise the alarm on its own? | Better: scoring only the print area (not the toolhead) gives AUC **0.93** and **4 of 5** test videos right (was 2/5); one good print still false-alarms, and the threshold still comes from 2 real videos | **ok, not finished** |
-| Can the agent save a damaged print by changing the G-code? | In sim, yes: with an exact measurement of the dent, **134/150** parts work (ignore: 70/150), none ruined | **good** |
-| ...when the camera has to measure the dent? | **129/150** work (was 97) after fitting rendered dents to the camera frame; 6 finish defective, 2 good parts lost | **good (in sim)** |
+| Can the agent save a damaged print by changing the G-code? | In sim, yes: with an exact measurement of the dent, **133/150** parts work (ignore: 78/150), none ruined (main's narrower dent; was 134/150 with the old wider dent) | **good** |
+| ...when the camera has to measure the dent? | **128/150** work after fitting rendered dents to the camera frame; 6 finish defective, 2 good parts lost | **good (in sim)** |
+| Can an LLM (OpenAI) run the recovery instead of the rule? | Yes: gpt-4.1-mini deciding and planning the fix gets the same 128/150; gpt-5.4-mini wrote the corrected G-code for all 20 tray corrections, all work. $3 for the whole run | **good (in sim)** |
 | Recovery on the real printer? | Not tested (no network access to the printer; the real recordings are spaghetti/detach, which can't be saved anyway) | **open** |
 
 ## 1. The real data
@@ -156,6 +157,35 @@ By kind of change (exact measurement):
 - **Caveat:** in sim, the fit renders with the same renderer that made the "camera" frames, so this is
   an optimistic number. On the real printer the render won't match the frame this well.
 
+### Rerun on main's narrower dent, and an LLM in the loop (`results/dent_bench_v2/`)
+
+Main changed the simulated hand dent from 4 mm to 3 mm wide (matches real dents), so the benchmark was
+rerun (the tables above are the old wider dent). Same 150 cases; "camera" is camera + fit.
+
+| Policy | Works | Scrapped | Fails | Saved (of 72 ignore ruins) | Good parts lost (of 78) | Cost |
+|---|---|---|---|---|---|---|
+| ignore | 78 | 0 | 72 | - | - | - |
+| scrap, exact | 16 | 134 | 0 | 0 | 62 | - |
+| rule agent, exact | **133** | 17 | 0 | 55 | 0 | - |
+| scrap, camera | 21 | 127 | 2 | 0 | 57 | - |
+| rule agent, camera | **128** | 16 | 6 | 52 | 2 | - |
+| LLM decides (gpt-4.1-mini), camera | **128** | 16 | 6 | 52 | 2 | $0.07 |
+| LLM decides + plans the fix, camera | **128** | 16 | 6 | 52 | 2 | $0.10 |
+| LLM also writes the G-code (gpt-5.4-mini), trays only (50) | 45 | 4 | 1 | 20 of 25 | 0 of 25 | $2.81 |
+
+- **The LLM made the same call as the rule on every one of the 150 prints** (resume / correct / stop), and
+  gave a reason each time, e.g. "continuing will leave a cavity that leaks; the correction restores
+  liquid holding with no overhang, so correct" or "new layers would be unsupported and it leaks: stop".
+- **Planning:** the rule always fades the correction back over 10 layers; the LLM picked its own length
+  (10 to 76 layers, most often 10 or 20). Every plan it proposed passed the checks and the part worked.
+- **Writing G-code:** on all 20 tray corrections, gpt-5.4-mini wrote the changed layers (15/15 in 19
+  cases, 14/15 in one); the safety check accepted them, the sim printed them, and every part holds
+  water. Same outcome as our own G-code writer, case for case. (An earlier trial on the mug: 0/15
+  layers accepted, $2.24, which is why G-code writing was limited to trays.)
+- **What still fails is the measurement, not the decision:** the 6 defective and 2 lost parts are the
+  same for rule and LLM: mug dents read as pokes on the handle side, and pokes the camera doesn't see.
+- Total OpenAI spend: $2.98 for this run (+$4.12 for the earlier trials).
+
 **Video:** `videos/sim_recovery_dent.mp4` (33 s). A 3 mm dent in the tray's front wall at layer 30: on the
 left, resume as planned (leaks, 2.3 ml); on the right, the agent's new G-code (holds water, 5.2 ml). Each
 side shows the camera, and a cut through the wall layer by layer so you can see the new G-code bring the
@@ -196,6 +226,7 @@ python -m recovery.p1s_realvid_data build --data data/p1s_realvid5
 python -m recovery.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5
 python -m recovery.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
 python -m recovery.eval.dent_bench --n 150 --measure truth camera fit --out results/dent_bench
+bash data/logs/dent_bench_v2.sh                             # narrower dent + LLM policies (needs OPENAI_API_KEY in .env)
 python videos/make_recovery_video.py
 ```
 
