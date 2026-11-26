@@ -169,6 +169,19 @@ class LLMGcodeWriter:
                     shape=read_back(ours, layer, layer_no, layer_h, origin),
                     why=tries[-1]["problems"][:3] if tries else [])
 
+    def _write_layers(self, layers, k, layer_h, origin):
+        """One dict per changed layer: text (the layer's G-code body), by, attempts, shape (read back)."""
+        with ThreadPoolExecutor(min(self.workers, len(layers))) as ex:
+            return list(ex.map(lambda j: self._one(layers[j], k + j + 1, layer_h, origin), range(len(layers))))
+
+    def _ours(self, layer, layer_no, layer_h, origin, why=()):
+        """Our own writer's G-code for one layer (the fallback)."""
+        ours, _ = G.write_layers([layer], layer_h, start_idx=layer_no - 1, origin=origin, gap_fill=True,
+                                 retract_mm=RETRACT, zhop_mm=ZHOP, first_retract=True)
+        ours = ours.split(f";WIDTH:{C.LINE_W:.3f}\n", 1)[-1]
+        return dict(layer=layer_no, text=ours, by="our writer", shape=read_back(ours, layer, layer_no, layer_h, origin),
+                    why=list(why)[:3])
+
     def write(self, tools, fix) -> dict:
         """Adds to `fix`: gcode (the whole file), layers (the model's layers as read back, then the
         unchanged ones), gcode_by (who wrote each layer)."""
@@ -180,8 +193,7 @@ class LLMGcodeWriter:
         if n_new == 0 or n_new > self.max_layers:
             fix["gcode_by"] = dict(summary=f"our writer ({n_new} changed layers; the model writes 1-{self.max_layers})")
             return fix
-        with ThreadPoolExecutor(min(self.workers, n_new)) as ex:
-            done = list(ex.map(lambda j: self._one(layers[j], k + j + 1, layer_h, origin), range(n_new)))
+        done = self._write_layers(layers[:n_new], k, layer_h, origin)
         new_shapes = [d["shape"] for d in done]
         report = tools.function_report(future=new_shapes + list(layers[n_new:]))
         by_model = sum(d["by"] == self.name for d in done)
