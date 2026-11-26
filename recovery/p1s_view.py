@@ -244,6 +244,11 @@ class Look:
         dict(pos=(60.0, 40.0, 180.0), target=(60.0, 60.0, 0.0), diffuse=0.7, specular=0.2, spot=True, shadow=False)])
     toolhead_xy: Optional[tuple] = None          # nozzle position on the bed plane (mm); None = out of view
     toolhead_rgb: tuple = (0.15, 0.15, 0.16)
+    plate_random: float = 0.45                   # speckle density of the plate texture
+    plate_texrepeat: float = 40.0
+    plate_shininess: float = 0.3
+    extra_xml: str = ""                          # more static geoms (world frame, metres), e.g. a detailed toolhead
+    extra_asset: str = ""                        # materials those geoms use
 
 
 def _f(v):
@@ -283,11 +288,12 @@ def _scene_xml(cam: P1SCamera, look: Look, plate_z, rw, rh, rf):
   </visual>
   <statistic extent="0.3" center="0.128 0.128 0"/>
   <asset>
-    <texture name="pei" type="2d" builtin="flat" mark="random" random="0.45" width="512" height="512"
+    <texture name="pei" type="2d" builtin="flat" mark="random" random="{look.plate_random:.3g}" width="512" height="512"
              rgb1="{_f(look.plate_rgb1)}" rgb2="{_f(look.plate_rgb2)}" markrgb="{_f(look.plate_rgb2)}"/>
-    <material name="pei" texture="pei" texrepeat="40 40" specular="{look.plate_specular:.3g}" shininess="0.3"/>
+    <material name="pei" texture="pei" texrepeat="{look.plate_texrepeat:.3g} {look.plate_texrepeat:.3g}" specular="{look.plate_specular:.3g}" shininess="{look.plate_shininess:.3g}"/>
     <material name="fil" rgba="{_f(look.filament_rgb)} 1" specular="{look.filament_specular:.3g}"
               shininess="{look.filament_shininess:.3g}"/>
+    {look.extra_asset}
   </asset>
   <!-- every geom is static in the worldbody, so nothing collides; no contype defaults (with convex mesh
        inertia they crash MuJoCo 3.2.7) -->
@@ -303,6 +309,7 @@ def _scene_xml(cam: P1SCamera, look: Look, plate_z, rw, rh, rf):
     <geom type="box" size="{200 * m} {200 * m} {2 * m}" rgba="{_f(np.array(look.chamber_rgb) * .7)} 1"
           pos="{_f([128 * m, 128 * m, (plate_z - 150) * m])}"/>
     {tool}
+    {look.extra_xml}
   </worldbody>
 </mujoco>'''
 
