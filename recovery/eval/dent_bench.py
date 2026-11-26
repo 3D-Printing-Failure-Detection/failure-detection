@@ -29,7 +29,10 @@ from ..geometry.spec import check
 from ..parts import get_part
 
 PARTS = ("parts/print/water-tray/water-tray.yaml", "parts/cup.yaml", "parts/mug.yaml")
-POLICIES = ("ignore", "scrap", "agent")
+POLICIES = ("ignore", "scrap", "agent", "llm", "llm_plan", "llm_gcode")
+# llm        OpenAI decides (resume / correct / stop); the correction comes from the search, as for "agent"
+# llm_plan   OpenAI decides and proposes the correction (fade length), the checks accept or reject it
+# llm_gcode  as llm_plan, and a model writes the changed layers' G-code; the sim prints it read back
 DEPTHS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0)
 
 
@@ -85,11 +88,39 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
         m = M(dent_ckpt, depth=lambda wall, x, y: depth)
     applied = {}
     test = DentTest(person=lambda: applied.setdefault("new", pr.user_change(c["change"])), measure=m)
-    dec = RuleDecider() if policy == "agent" else Fixed(policy)
+    usage, planner = None, None
+    if policy.startswith("llm"):
+        from ..agent.cli import GCODE_MODEL, OPENAI_MODEL, load_dotenv, make_decider, make_planner
+        from ..agent.deciders import openai_complete
+        from ..agent.usage import Usage
+        import os
+        load_dotenv()
+        usage = Usage()
+        dec = make_decider("openai", openai_model=OPENAI_MODEL, usage=usage)
+        kind = dict(llm="search", llm_plan="llm", llm_gcode="gcode")[policy]
+        gc = None
+        if kind == "gcode":
+            gc = (openai_complete("https://api.openai.com", GCODE_MODEL, timeout=600,
+                                  api_key=os.environ["OPENAI_API_KEY"], usage=usage), f"openai:{GCODE_MODEL}")
+        planner = make_planner(kind, dec, gc)
+    else:
+        dec = RuleDecider() if policy == "agent" else Fixed(policy)
     gate = ActionGate(tools, AutoApprover(), log=lambda *a: None)
     t0 = time.time()
-    res = run_agent(tools, dec, gate, out_dir=str(out_dir), dent_test=test, monitor=False, log=lambda *a: None)
+    res = run_agent(tools, dec, gate, out_dir=str(out_dir), dent_test=test, monitor=False, log=lambda *a: None,
+                    planner=planner, usage=usage)
     actions = [e["action"] for e in res["events"]]
+    extra = {}
+    if res["events"]:
+        e = res["events"][0]
+        extra["source"] = (e.get("recommendation") or {}).get("source")
+        corr = e["situation"].get("correction") or {}
+        extra["planned_by"] = corr.get("planned_by")
+        extra["fade"] = corr.get("fade_layers")
+        extra["gcode_by"] = corr.get("gcode_by")
+        extra["reason"] = (e.get("recommendation") or {}).get("reason")
+    if usage is not None:
+        extra["llm"] = usage.totals()["total"]
     described = res["events"][0]["situation"]["observation"].get("described") if res["events"] else None
     if pr.cancelled:
         outcome, ok = "scrapped", False
@@ -98,7 +129,7 @@ def run_case(c, policy, measure, out_dir, dent_ckpt="runs/dent"):
         ok = bool(truth.ok)
         outcome = "works" if ok else "defective"
     return dict(c, policy=policy, measure=measure, actions=actions, described=described, outcome=outcome,
-                layers_done=int(pr.n_done), layers_total=len(nom), secs=round(time.time() - t0, 1))
+                layers_done=int(pr.n_done), layers_total=len(nom), secs=round(time.time() - t0, 1), **extra)
 
 
 def summarise(rows):
