@@ -317,15 +317,22 @@ folder, printed at the start, holds the log, the frames and the G-code.
 
 ### 2. Detection: train on sim, test on real
 
-**a. Real recordings.** These are not in git. Put the P1S camera recordings in `data/real/fail/` and
-`data/real/success/`. Then extract one frame per second into `data/real/frames/<NAME>/`, using the names
-listed in `VIDEOS` in `real_fewshot.py` (`SFAIL`, `SFAIL2`, `SDFail`, `SUCCESS`, ...):
+**a. Real recordings.** These are in the
+[`real-data-v1`](https://github.com/3D-Printing-Failure-Detection/failure-detection/releases/tag/real-data-v1)
+release (700 MB), not in git. The release has:
+- the crops the model sees from 7 recordings (3 failures, 4 good prints), with labels;
+- the camera fit;
+- the two sliced parts;
+- a short preview video of each recording (`*_crop.mp4`).
 
 ```bash
-mkdir -p data/real/frames/SFAIL
-ffmpeg -i data/real/fail/SFAIL.MP4 -vf fps=1 -q:v 2 data/real/frames/SFAIL/%05d.jpg   # repeat per video
-python -m simulation.real_fewshot prepare            # frames -> data/real/samples.npz (crops + labels)
+gh release download real-data-v1 --pattern real-data.tar --dir data && tar xf data/real-data.tar -C data
+mv data/real-data data/real && rm data/real-data.tar
 ```
+
+The raw phone and desktop recordings are not published. With your own recordings, extract frames into
+`data/real/frames/<NAME>/` and run `python -m simulation.real_fewshot prepare`. The video names and
+failure times are listed in `VIDEOS` in `real_fewshot.py`.
 
 **b. Sim data and training.** In the original run this took about 15 minutes to generate and 11 minutes
 to train, on a GPU.
