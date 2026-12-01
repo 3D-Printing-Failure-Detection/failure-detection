@@ -10,7 +10,7 @@ That gives one shape where "form changed but function kept" and "function lost" 
 produce on purpose and easy to check with a bolt.
 
 Files: `two-hole-block.stl` (print this), `diagram.png` (dimensions, where to dent), `two-hole-block.yaml` (geometry and function spec for
-our pipeline), regenerate the STL with `python tools/make_two_hole_block.py`.
+our pipeline), regenerate the STL with `tools/make_two_hole_block.py` (on the `sandbox` branch).
 
 ## Print it (Bambu P1S, Bambu Studio)
 

@@ -1,4 +1,4 @@
-# Small CPU/headless environment for tests, geometry, FEA and MuJoCo.
+# Small CPU/headless environment for tests, geometry, and MuJoCo.
 numpy>=1.26,<3
 scipy>=1.12,<2
 shapely>=2.0,<3
@@ -9,4 +9,4 @@ pytest>=8,<10
 mujoco==3.2.7
 trimesh>=4,<5
 rtree>=1,<2
-imageio[ffmpeg]>=2.30        # videos/make_sim_video.py (bundles an H.264 encoder)
+imageio[ffmpeg]>=2.30        # simulation/videos (bundles an H.264 encoder)

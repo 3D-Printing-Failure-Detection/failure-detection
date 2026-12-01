@@ -57,7 +57,7 @@ Tray coordinates: centre (0, 0); front wall middle `0 -10`; right wall middle `1
 
 ### Test order on the printer
 
-Step-by-step guide for the person at the printer: [docs/printer-agent-test.md](../../docs/printer-agent-test.md).
+Step-by-step guide for the person at the printer: [PRINTER_TEST.md](PRINTER_TEST.md).
 
 | Phase | Run | Passes if |
 |---|---|---|

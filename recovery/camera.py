@@ -1,7 +1,7 @@
 """Top-down camera model: render layer stacks to images, rasterise expected
 layers, and convert pixel masks back to mm contours. Also real-camera calibration.
 
-Part of the overhead research rig (printer/mujoco.py, docs/mujoco-report.md), kept for the report's results
+Part of the overhead research rig (on the `sandbox` branch)
 and tests. The real P1S has no top-down view: the real-printer path uses recovery/p1s_view.py. BedCamera is
 still the calibration format: calibrate, calibrate-board and calibrate-bed save it, P1SCamera.load reads it."""
 from dataclasses import dataclass

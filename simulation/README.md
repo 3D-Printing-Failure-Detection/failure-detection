@@ -244,7 +244,7 @@ Every decision records which tier made it and why.
 | `run_dent_bench_v2.sh` | The full benchmark run behind the table above (restarts itself if it runs out of memory) |
 | `videos/make_pipeline_video.py` | Renders `real_to_sim_to_real.mp4` |
 | `videos/make_story_video.py` | Renders `print_fail_recover.mp4` (runs the real LLM agent once, < $0.01, cached) |
-| `videos/make_recovery_video.py`, `videos/make_gui_images.py` | The older side-by-side recovery video and the `images/` screenshots |
+| `videos/make_recovery_video.py`, `videos/make_gui_images.py` | The older side-by-side recovery video and the [`images/`](images) screenshots |
 | `videos/style.py` | Shared look for the videos |
 | `REPORT.md`, `NOTES.md` | Full write-up with every experiment and number |
 
@@ -255,20 +255,130 @@ The shared pieces stay in `recovery/`:
 - the dent detector (`models/dent.py`);
 - the function checks (`geometry/spec.py`).
 
-## Reproduce
+## Run it yourself
 
-Run from the repo root. The LLM steps need `OPENAI_API_KEY` in `.env`.
+Run every command from the **repo root**. Outputs go to `data/`, `runs/` and `results/`, which are
+git-ignored.
+
+### 0. Set up (once)
 
 ```bash
-python -m simulation.real_fewshot prepare
-python -m simulation.p1s_realvid_data gen   --n 8000 --out data/p1s_realvid5
-python -m simulation.p1s_realvid_data build --data data/p1s_realvid5
-python -m simulation.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5
-python -m simulation.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5
-PY=python bash simulation/run_dent_bench_v2.sh
-PY=python bash simulation/run_failure_bench.sh     # 100 failures + program-vs-raw comparison
-python simulation/videos/make_pipeline_video.py
-python simulation/videos/make_story_video.py
+git clone https://github.com/3D-Printing-Failure-Detection/failure-detection.git
+cd failure-detection
+python3 -m venv .venv && source .venv/bin/activate        # Python 3.10-3.12
+pip install -r requirements.txt
+python -m pytest tests -q                                  # should end: 134 passed, 4 skipped
+```
+
+- **GPU:** recommended for training the detector (step 2). Everything else runs on a CPU.
+- **RAM:** the benchmarks and data generation use a few GB per worker. On a 16 GB machine, wrap long
+  runs in a memory cap, as the `run_*.sh` scripts do:
+  `systemd-run --user --scope -p MemoryMax=6G python -m ...`.
+- **Long runs:** start them in `tmux` (`tmux new -s sim`) so they survive a dropped SSH session.
+
+**OpenAI key**, only for the LLM steps. Put it in a `.env` file in the repo root. The file is
+git-ignored, so never commit it.
+
+```bash
+echo "OPENAI_API_KEY=sk-..." > .env
+```
+
+Without a key, everything still runs with the rule-based agent (`--policies agent`).
+
+**Trained models.** Download them instead of retraining:
+
+```bash
+gh release download models-v3 --pattern '*.tar.gz' --dir runs
+for f in runs/*.tar.gz; do tar xzf "$f" -C runs; done
+ln -sfn dent_v2 runs/dent && ln -sfn p1s_layer_v3 runs/p1s_layer
+```
+
+| Model | Path | Used for |
+|---|---|---|
+| `dent_v2` | `runs/dent` | the recovery benchmarks: dent / poke / none from the before and after frames |
+| `p1s_layer_v3` | `runs/p1s_layer` | the starting weights for training the real-matched detector in step 2 |
+
+### 1. Try the agent on one print (2 minutes)
+
+A simulated water tray is dented 3 mm at layer 30. The agent measures the dent, checks the tray, and
+corrects the rest of the print.
+
+```bash
+# rule-based agent, no key needed
+python -m recovery.cli agent --part parts/print/water-tray/water-tray.yaml --sim --dent-test \
+    --pause-at-layer 30 --dent 0 -10 3 --monitor off --auto-approve
+# the LLM decides, and writes the G-code as a program (a few cents at most)
+python -m recovery.cli agent --part parts/print/water-tray/water-tray.yaml --sim --dent-test \
+    --pause-at-layer 30 --dent 0 -10 3 --monitor off --auto-approve --decider openai --plan-fix program
+```
+
+Expected output: `after layer 30: dent test -> correct`, then `finished after 60 layers`. The run
+folder, printed at the start, holds the log, the frames and the G-code.
+
+### 2. Detection: train on sim, test on real
+
+**a. Real recordings.** These are not in git. Put the P1S camera recordings in `data/real/fail/` and
+`data/real/success/`. Then extract one frame per second into `data/real/frames/<NAME>/`, using the names
+listed in `VIDEOS` in `real_fewshot.py` (`SFAIL`, `SFAIL2`, `SDFail`, `SUCCESS`, ...):
+
+```bash
+mkdir -p data/real/frames/SFAIL
+ffmpeg -i data/real/fail/SFAIL.MP4 -vf fps=1 -q:v 2 data/real/frames/SFAIL/%05d.jpg   # repeat per video
+python -m simulation.real_fewshot prepare            # frames -> data/real/samples.npz (crops + labels)
+```
+
+**b. Sim data and training.** In the original run this took about 15 minutes to generate and 11 minutes
+to train, on a GPU.
+
+```bash
+python -m simulation.p1s_realvid_data gen   --n 8000 --out data/p1s_realvid5      # renders the sim samples
+python -m simulation.p1s_realvid_data build --data data/p1s_realvid5              # crops them
+python -m simulation.p1s_realvid_data train --crops data/p1s_realvid5/crops.npz --out runs/p1s_realvid5 --epochs 12
+```
+
+- Add `--n 200` for a quick try.
+- `gen` picks a safe number of workers for your RAM. `--workers N` overrides it.
+
+**c. Test on the real videos.** This prints the frame AUC, the alarm line and the per-video alarms.
+
+```bash
+python -m simulation.real_fewshot eval --ckpt runs/p1s_realvid5 --tag v5          # -> results/real_fewshot/
+```
+
+### 3. Recovery benchmarks
+
+**Quick try: 5 failures, rule agent only, no key needed.**
+
+```bash
+python -m simulation.failure_bench --failures 5 --policies agent --out results/failure_bench_try
+```
+
+It prints one line per case and run, then the summary. The summary is also written to
+`results/failure_bench_try/summary.json`, with fields `detected`, `recovered`, `stopped` and
+`defective`.
+
+**The full 100 failures behind the highlights,** plus program-aided vs layer-by-layer G-code on the
+same 50 trays. This takes a few hours and costs under $1 in OpenAI calls.
+
+```bash
+PY=python bash simulation/run_failure_bench.sh 2>&1 | tee data/logs/failure_bench.log
+```
+
+**The 150-print table** (section 2):
+
+```bash
+PY=python bash simulation/run_dent_bench_v2.sh 2>&1 | tee data/logs/dent_bench_v2.log
+```
+
+- Both scripts restart themselves if a run is killed for memory.
+- Finished cases are skipped on restart, so you can stop a run and continue it later.
+- The policies are explained in the `dent_bench.py` row of the [Files](#files) table.
+
+### 4. Videos
+
+```bash
+python simulation/videos/make_pipeline_video.py      # -> simulation/videos/real_to_sim_to_real.mp4
+python simulation/videos/make_story_video.py         # -> simulation/videos/print_fail_recover.mp4 (one LLM run, < $0.01)
 ```
 
 ## Caveats

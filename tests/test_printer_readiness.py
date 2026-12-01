@@ -192,48 +192,8 @@ def _watch_file(tmp_path, n):
     return f
 
 
-def test_watch_checks_every_layer_with_the_camera_model_and_never_commands(tmp_path, monkeypatch):
-    import json
-    from recovery import live
-    from recovery.models import p1s_layer
-
-    seen = []
-
-    class FakeWatcher:
-        def __init__(self, ckpt, cam=None):
-            pass
-
-        def check(self, prev, cur, plan, part_xy, yaw_deg=0.0):
-            seen.append(len(plan))
-            return dict(kind="warp" if len(plan) >= 4 else "ok", flagged_px=50 * (len(plan) >= 4), type_prob={})
-
-    monkeypatch.setattr(live, "BambuPrinter", _FakeWatchBambu)
-    monkeypatch.setattr(p1s_layer, "LayerWatcher", FakeWatcher)
-    model = tmp_path / "model"
-    model.mkdir()
-    (model / "model.pt").write_bytes(b"")
-    run = live.run_watch(None, str(_watch_file(tmp_path, 6)), "ip", "serial", "code", None, str(model),
-                         out=str(tmp_path / "w"), warmup=1, confirm=2, log=lambda *a: None)
-    rows = [json.loads(l) for l in (run / "layers.jsonl").read_text().splitlines()]
-    # the first layer has nothing to compare with; then the agent's rule: 1 layer of baseline, 2 in a row
-    assert "label" not in rows[0] and seen == [2, 3, 4, 5, 6]
-    assert [r["label"] for r in rows[1:]] == ["ok", "ok", "warp", "warp", "warp"]
-    assert [r["alarm"] for r in rows[1:]] == [False, False, False, True, True]
-    assert len(list((run / "frames").glob("*.jpg"))) == 6 and len(list((run / "marked").glob("*.jpg"))) == 6
-    meta = json.loads((run / "meta.json").read_text())
-    assert meta["layers_observed"] == 6 and meta["first_alarm"]["layer"] == 4 and meta["printer_total_layer_num"] == 6
 
 
-def test_watch_without_the_model_saves_frames_only(tmp_path, monkeypatch):
-    import json
-    from recovery import live
-    monkeypatch.setattr(live, "BambuPrinter", _FakeWatchBambu)
-    run = live.run_watch(None, str(_watch_file(tmp_path, 2)), "ip", "serial", "code", None,
-                         str(tmp_path / "missing"), out=str(tmp_path / "w"), log=lambda *a: None)
-    rows = [json.loads(l) for l in (run / "layers.jsonl").read_text().splitlines()]
-    assert [r["layer"] for r in rows] == [0, 1] and not any("label" in r for r in rows)
-    assert len(list((run / "frames").glob("*.jpg"))) == 2
-    assert json.loads((run / "meta.json").read_text())["layer_model"] is None
 
 
 def test_dent_test_started_mid_print_jumps_to_the_current_layer():

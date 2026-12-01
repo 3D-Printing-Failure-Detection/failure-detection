@@ -11,7 +11,7 @@ Same idea as part 1 (where the dent lands decides the outcome), on a curved shap
 
 Files: `star-knob.stl` (print this), `diagram.png` (dimensions, where to dent), `star-knob.yaml`
 (function spec for our pipeline: the existing `holes` rule measures the hex across its flats).
-Regenerate the STL with `python tools/make_star_knob.py`.
+Regenerate the STL with `tools/make_star_knob.py` (on the `sandbox` branch).
 
 ## Print it (Bambu P1S, Bambu Studio)
 

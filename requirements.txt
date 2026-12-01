@@ -1,7 +1,7 @@
 # One command installs everything:   pip install -r requirements.txt
 # Python 3.10 - 3.12 recommended.
 
-# --- core: geometry, images, G-code, specs, stress test ---
+# --- core: geometry, images, G-code, function checks ---
 numpy>=1.26
 scipy>=1.12
 shapely>=2.0
@@ -20,13 +20,15 @@ paho-mqtt>=1.6
 # --- simulated printers (MuJoCo) used by the benchmark and tests ---
 mujoco==3.2.7
 
-# --- trained models (the default classical detector/segmenter needs none of these) ---
+# --- trained models (SegFormer failure detector, dent detector) ---
 torch
-timm               # ConvNeXt-V2 detector
-transformers       # SegFormer segmenter
+timm               # dent detector backbone
+transformers       # SegFormer failure detector
 
-# --- interface and LLM spec author ---
-gradio
+# --- videos ---
+imageio[ffmpeg]>=2.30
+
+# --- optional: Claude as the agent's decider (--decider claude); OpenAI needs no package ---
 anthropic
 
 # --- tests ---
@@ -34,4 +36,3 @@ pytest>=8
 
 # NOT installed by pip (see README):
 #   * Bambu Studio (slicer)          https://bambulab.com/en/download/studio
-#   * CalculiX `ccx` (optional, FE)  apt install calculix-ccx | conda install -c conda-forge calculix

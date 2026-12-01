@@ -1,11 +1,11 @@
-"""Annotated "interface" images for the project write-up (images/ at the repo root).
+"""Annotated "interface" images for the project write-up (simulation/images/).
 
   detection.png   the same sim-trained SegFormer on a real P1S recording and on a held-out sim sample:
                   camera, failure map, score over time and the alarm, with what works and what is a placeholder
   recovery.png    the dent test in the simulated P1S: camera before/after, the agent's terminal prompt,
                   the new G-code layers and the finished part, ignore vs agent
 
-    ~/.venvs/fd/bin/python videos/make_gui_images.py [--out images]
+    ~/.venvs/fd/bin/python simulation/videos/make_gui_images.py [--out simulation/images]
 """
 import argparse
 import glob
@@ -408,7 +408,7 @@ def recovery(out, term=None, change="dent 0 -10 3", pause=30, part="parts/print/
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=str(ROOT / "images"))
+    ap.add_argument("--out", default=str(ROOT / "simulation" / "images"))
     ap.add_argument("--only", choices=["detection", "recovery"])
     a = ap.parse_args()
     out = Path(a.out)
