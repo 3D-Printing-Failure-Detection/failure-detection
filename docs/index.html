@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Print Failure Recovery</title>
+<meta name="description" content="An LLM agent that catches a failing 3D print and rewrites the remaining G-code so the part still works.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a project site for a professor and peers, calm and exact
+   IDEA the print bed: trays printed side by side from the same paused job
+   PICTURE the live 3D comparison right under the title, then the real run
+   COLOUR white ground, slate PLA, red for the dent and failure, amber-to-violet for the LLM's layers, teal for working parts
+   TYPE Figtree 800 titles + Figtree text
+   LAYOUT sticky bar with GitHub link; title and figures; 3D view; real printer; how it works; results */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1018);--ink:light-dark(#0f172a,#e8edf5);--sub:light-dark(#475569,#a3aec0);--muted:light-dark(#94a3b8,#64708a);--line:light-dark(#e2e8f0,#232b3a);--panel:light-dark(#f8fafc,#121826);--red:#dc2626;--violet:#7c3aed;--amber:#f59e0b;--teal:#0f9d8a;--redbg:light-dark(#fef2f2,#2a1215);--tealbg:light-dark(#ecfdf5,#0d2420)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,"Avenir Next",system-ui,sans-serif;overflow-x:clip}
+a{color:var(--violet)}
+img{max-width:100%;display:block}
+.top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.top .in{max-width:1240px;margin:0 auto;padding:10px max(4vw,16px);display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.brand{font-weight:800;font-size:17px;color:var(--ink);text-decoration:none;margin-right:auto}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-size:15px}
+.nav a{color:var(--sub);text-decoration:none}.nav a:hover{color:var(--ink)}
+.gh{display:inline-flex;align-items:center;gap:8px;background:var(--ink);color:var(--bg);text-decoration:none;font-weight:700;font-size:14px;padding:9px 14px;border-radius:9px;min-height:40px}
+.gh svg{width:18px;height:18px;fill:currentColor}
+.wrap{max-width:1240px;margin:0 auto;padding-inline:max(4vw,16px)}
+section{padding-block:clamp(28px,4vw,56px);border-top:1px solid var(--line)}
+section:first-of-type{border-top:0}
+h1{font-weight:800;font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance;max-width:20ch}
+h2{font-weight:800;font-size:clamp(26px,3vw,34px);line-height:1.1;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.lede{color:var(--sub);margin:0 0 18px;max-width:68ch;font-size:17px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
+.btn2{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border-radius:9px;border:1px solid var(--line);color:var(--ink);text-decoration:none;font-weight:700;font-size:14px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px;margin:0 0 22px}
+.fg{border-left:3px solid var(--line);padding:2px 0 2px 12px}
+.fg b{display:block;font-size:clamp(24px,2.6vw,30px);font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.fg span{font-size:14px;color:var(--sub)}
+.fg.v{border-color:var(--violet)}.fg.v b{color:var(--violet)}
+.fg.t{border-color:var(--teal)}.fg.t b{color:var(--teal)}
+.stage{position:relative;border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden}
+.fig{position:relative;height:clamp(380px,46vw,520px);touch-action:none;cursor:grab}
+.fig:active{cursor:grabbing}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.tag{position:absolute;top:14px;font-weight:800;font-size:18px;pointer-events:none}
+.tag small{display:block;font-weight:500;font-size:13px;color:var(--sub);max-width:34ch;line-height:1.35;margin-top:2px}
+#tagL{left:18px;color:var(--red)}#tagR{left:calc(50% + 18px);color:var(--violet)}
+.divider{position:absolute;top:12px;bottom:12px;left:50%;width:1px;background:var(--line);pointer-events:none}
+.phase{position:absolute;right:16px;bottom:12px;font-size:13px;color:var(--sub);pointer-events:none;font-variant-numeric:tabular-nums}
+.hint{position:absolute;left:16px;bottom:12px;font-size:13px;color:var(--muted);pointer-events:none}
+.bar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;padding:12px 14px;border-top:1px solid var(--line)}
+button{font:600 14px Figtree,system-ui,sans-serif;min-height:40px;padding:0 14px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--muted)}button:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--violet);outline-offset:2px}
+button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink);min-width:88px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:0;border-radius:0;min-width:46px}
+.seg button[aria-pressed=true]{background:color-mix(in srgb,var(--violet) 16%,var(--bg));color:var(--violet)}
+.scrub{flex:1 1 220px;display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub)}
+input[type=range]{flex:1;accent-color:var(--violet);height:40px}
+label.spin{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--sub);min-height:40px;cursor:pointer}
+label.spin input{width:18px;height:18px;accent-color:var(--violet)}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px;color:var(--sub);margin:14px 2px 0}
+.legend i{display:inline-block;width:22px;height:10px;border-radius:3px;margin-right:7px;vertical-align:-1px}
+.verdicts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+.card{border:1.5px solid;border-radius:12px;padding:14px 16px;transition:opacity .4s}
+.card.wait{opacity:.5}
+.card h3{margin:0 0 6px;font-size:19px;font-weight:800;line-height:1.2}
+.card ul{margin:0;padding-left:18px;color:var(--sub);font-size:15px}
+.card .big{font-size:28px;font-weight:800;line-height:1;margin:8px 0 2px;font-variant-numeric:tabular-nums}
+.bad{border-color:var(--red);background:var(--redbg)}.bad h3,.bad .big{color:var(--red)}
+.good{border-color:var(--teal);background:var(--tealbg)}.good h3,.good .big{color:var(--teal)}
+.note{color:var(--muted);font-size:13px;margin:14px 2px 0}
+.two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(18px,3vw,36px);align-items:start}
+.media{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+figure{margin:0}figcaption{font-size:14px;color:var(--sub);margin-top:8px}
+ul.facts{padding-left:18px;margin:10px 0}ul.facts li{margin:6px 0}
+.photos{margin-top:clamp(22px,3vw,34px)}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(15em,1fr));gap:14px;margin-top:18px;padding:0;list-style:none}
+.steps li{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel)}
+.steps b{display:block;font-size:17px;margin-bottom:4px}
+.steps span{color:var(--sub);font-size:15px}
+.tbl{overflow-x:auto;margin-top:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+td,th{border-bottom:1px solid var(--line);padding:10px 8px;text-align:left;vertical-align:top}
+td.n{text-align:right;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
+th{font-size:13px;color:var(--sub);font-weight:600}
+footer{border-top:1px solid var(--line);padding-block:24px 36px;color:var(--sub);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-between}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.fig{height:640px}.divider{top:50%;bottom:auto;left:12px;right:12px;width:auto;height:1px}#tagR{left:18px;top:calc(50% + 12px)}.verdicts{grid-template-columns:minmax(0,1fr)}.hint{display:none}.nav{display:none}}
+@media(prefers-reduced-motion:reduce){.card{transition:none}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="top"><div class="in">
+  <a class="brand" href="#">Print failure recovery</a>
+  <nav class="nav"><a href="#demo">3D demo</a><a href="#real">Real printer</a><a href="#how">How it works</a><a href="#results">Results</a></nav>
+  <a class="gh" href="https://github.com/3D-Printing-Failure-Detection/failure-detection"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>GitHub repo</a>
+</div></header>
+
+<main>
+<section><div class="wrap">
+  <h1>When a 3D print fails halfway, rewrite the rest so the part still works</h1>
+  <p class="lede">The printer's camera catches the failure. Our checks predict whether the finished part would still do its job. An LLM agent then resumes, stops, or writes new G-code for the remaining layers, and every line it writes is checked before it reaches the printer. Built for the Bambu Lab P1S, with a matched MuJoCo simulation.</p>
+  <div class="btns"><a class="gh" href="https://github.com/3D-Printing-Failure-Detection/failure-detection">View the code on GitHub</a><a class="btn2" href="#real">See the real print</a></div>
+  <div class="figs">
+    <div class="fg"><b>97%</b><span>of 100 simulated failures detected</span></div>
+    <div class="fg t"><b>93%</b><span>handled the right way</span></div>
+    <div class="fg v"><b>15/15</b><span>fix layers written by the LLM on the real P1S</span></div>
+    <div class="fg v"><b>$0.15</b><span>for the whole real repair</span></div>
+  </div>
+</div></section>
+
+<section id="demo"><div class="wrap">
+  <h2>Same dent, two endings</h2>
+  <p class="lede">A water tray is paused at layer 30 of 60 and its front wall is pushed in 3 mm. Left, the printer carries on as planned. Right, the agent's new layers start in the dent and step back to the design. Drag to turn both trays, scroll to zoom.</p>
+  <div class="stage">
+    <div class="fig" id="fig">
+      <canvas id="cv" aria-label="Two 3D trays being printed layer by layer"></canvas>
+      <div class="divider"></div>
+      <div class="tag" id="tagL">Without the agent<small>the original layers step straight back out over the dent</small></div>
+      <div class="tag" id="tagR">With the agent<small>new layers start in the dent and fade back over 15 layers</small></div>
+      <div class="hint">drag to rotate · scroll to zoom</div>
+      <div class="phase" id="phase">loading 3D…</div>
+    </div>
+    <div class="bar">
+      <button class="primary" id="play">Pause</button>
+      <button id="restart">Replay</button>
+      <div class="scrub"><span>layer</span><input id="scrub" type="range" min="0" max="61" step="0.01" value="0" aria-label="Build progress"><span id="lnum">0</span></div>
+      <div class="seg" role="group" aria-label="Build speed"><button data-s="1" aria-pressed="true">1×</button><button data-s="2" aria-pressed="false">2×</button><button data-s="4" aria-pressed="false">4×</button></div>
+      <label class="spin"><input type="checkbox" id="spin" checked> Spin</label>
+    </div>
+  </div>
+  <div class="legend">
+    <span><i style="background:#9aa8bd"></i>printed layers</span>
+    <span><i style="background:var(--red)"></i>dent, and the layer printed over air</span>
+    <span><i style="background:linear-gradient(90deg,var(--amber),var(--violet))"></i>the agent's 15 fix layers</span>
+    <span><i style="background:var(--teal)"></i>later layers, unchanged</span>
+  </div>
+  <div class="verdicts">
+    <div class="card bad wait" id="vL"><h3>Leaks: the part fails</h3><div class="big" id="capL"></div><ul><li>holds this much water, needs 4 to 6 ml</li><li id="ovL"></li></ul></div>
+    <div class="card good wait" id="vR"><h3>Holds water: the part works</h3><div class="big" id="capR"></div><ul><li>holds this much water, needs 4 to 6 ml</li><li>every new layer sits on the one below</li></ul></div>
+  </div>
+  <p class="note">Geometry and verdicts come from our simulator and the same function checks the agent runs before it acts. Only the dented stretch of wall is coloured.</p>
+</div></section>
+
+<section id="real"><div class="wrap">
+  <h2>On the real printer</h2>
+  <div class="two">
+    <figure><div class="media"><img src="media/llm-writes-repair.gif" alt="gpt-5.4-mini writing the G-code of 15 fix layers, each drawn on the dented wall and checked" loading="lazy" width="1280" height="720"></div>
+      <figcaption>The real run: gpt-5.4-mini writes each fix layer's G-code, and our parser reads it back and compares it with the plan.</figcaption></figure>
+    <div>
+      <p>The same agent ran end to end on a Bambu P1S with the water tray. A person paused the print, dented the wall with a hot tool and typed in the dent. The agent then uploaded corrected layers.</p>
+      <ul class="facts">
+        <li><b>15 of 15</b> fix layers written by gpt-5.4-mini, each passing the safety check on the first try</li>
+        <li>read back, each matched the plan at <b>99.4 to 99.6%</b></li>
+        <li><b>17 LLM calls, 19 s, $0.15</b> for the whole repair</li>
+        <li>a person approves before anything is uploaded</li>
+      </ul>
+      <p style="color:var(--sub);font-size:15px;margin-bottom:4px">Known limits</p>
+      <ul class="facts" style="color:var(--sub);font-size:15px">
+        <li>The P1S ignores the laptop's start command, so a person starts the uploaded file.</li>
+        <li>The chamber camera is too far away and side-on to measure a 3 mm dent, so the dent is typed in.</li>
+      </ul>
+    </div>
+  </div>
+  <figure class="photos"><div class="media"><img src="media/real-tray-dent-and-fix.jpg" alt="The real blue PLA tray: dented at the pause, and after the LLM's correction, side and top views" loading="lazy" width="1444" height="1084"></div>
+    <figcaption>The printed tray, dented at the pause (left) and finished with the LLM's correction (right).</figcaption></figure>
+</div></section>
+
+<section id="how"><div class="wrap">
+  <h2>How it works</h2>
+  <p class="lede">Detection runs on the camera; recovery is an agent with tools, and a person approves every action.</p>
+  <ol class="steps">
+    <li><b>Detect</b><span>A SegFormer trained only on matched MuJoCo renders compares the frame from 20 s ago with now and marks failing pixels.</span></li>
+    <li><b>Measure</b><span>A dent detector and render-and-compare fitting find the kind, wall, position and depth.</span></li>
+    <li><b>Check</b><span>Would carrying on give a part that works? Every layer supported, walls closed, holds water.</span></li>
+    <li><b>Decide</b><span>gpt-4.1-mini chooses resume, correct or stop and says why; clear cases are settled by the checks alone.</span></li>
+    <li><b>Write the fix</b><span>gpt-5.4-mini writes the new G-code. A safety check, a read-back shape match and the function check gate every layer.</span></li>
+    <li><b>Approve and print</b><span>A person approves; the file goes to the P1S and the finished part is checked against the same spec.</span></li>
+  </ol>
+</div></section>
+
+<section id="results"><div class="wrap">
+  <h2>Results</h2>
+  <div class="tbl"><table>
+    <thead><tr><th>Test</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>Simulated failures (76 dents, 24 pokes on trays, cups and mugs)</td><td class="n">100</td></tr>
+      <tr><td>Failure detected by our vision model</td><td class="n">97%</td></tr>
+      <tr><td>Failure recovered, finished part works</td><td class="n">72%</td></tr>
+      <tr><td>Dents recovered</td><td class="n">95%</td></tr>
+      <tr><td>Handled the right way (recovered, or stopped on a hole)</td><td class="n">93%</td></tr>
+      <tr><td>LLM cost per failure</td><td class="n">$0.0036</td></tr>
+      <tr><td>Real P1S recordings, frame-level AUC (trained on sim only)</td><td class="n">0.93</td></tr>
+      <tr><td>Real P1S repair: layers written by the LLM, first try</td><td class="n">15/15</td></tr>
+    </tbody>
+  </table></div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <span>Code, data and full results: <a href="https://github.com/3D-Printing-Failure-Detection/failure-detection">github.com/3D-Printing-Failure-Detection/failure-detection</a></span>
+  <span>Bambu Lab P1S · MuJoCo · gpt-4.1-mini · gpt-5.4-mini</span>
+</div></footer>
+<script>const DATA = {"layer_h":0.2,"K":30,"n":60,"nominal":[[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,-10.0],[-15.0,10.0],[15.0,10.0],[15.0,-10.0]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]]],"dented":{"25":[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.99],[6.6,-9.95],[4.8,-9.83],[1.2,-9.45],[0.0,-9.4],[-1.2,-9.45],[-4.8,-9.83],[-6.6,-9.95],[-9.0,-9.99],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-8.51,-8.79],[-6.17,-8.73],[-4.4,-8.61],[-1.47,-8.31],[-0.29,-8.25],[1.47,-8.31],[4.99,-8.66],[6.75,-8.76],[13.8,-8.8]]]],"26":[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.99],[6.6,-9.89],[4.8,-9.67],[1.2,-8.89],[0.0,-8.8],[-1.2,-8.89],[-4.8,-9.67],[-6.6,-9.89],[-9.0,-9.99],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-8.51,-8.78],[-6.17,-8.67],[-4.4,-8.42],[-1.47,-7.82],[-0.29,-7.7],[0.29,-7.7],[1.47,-7.82],[4.99,-8.52],[6.75,-8.71],[9.1,-8.79],[13.8,-8.8]]]],"27":[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.98],[6.6,-9.84],[5.4,-9.64],[4.8,-9.5],[1.8,-8.5],[1.2,-8.34],[0.6,-8.24],[0.0,-8.2],[-0.6,-8.24],[-1.2,-8.34],[-1.8,-8.5],[-4.8,-9.5],[-5.4,-9.64],[-6.6,-9.84],[-9.0,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-8.51,-8.77],[-7.34,-8.72],[-6.17,-8.6],[-4.4,-8.23],[-1.47,-7.33],[-0.29,-7.15],[0.29,-7.15],[1.47,-7.33],[4.99,-8.38],[6.75,-8.67],[9.1,-8.78],[13.8,-8.8]]]],"28":[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[7.8,-9.92],[6.6,-9.79],[5.4,-9.53],[4.8,-9.33],[3.6,-8.83],[1.8,-8.0],[1.2,-7.78],[0.6,-7.65],[0.0,-7.6],[-0.6,-7.65],[-1.2,-7.78],[-1.8,-8.0],[-3.6,-8.83],[-4.8,-9.33],[-5.4,-9.53],[-6.6,-9.79],[-7.8,-9.92],[-9.0,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-8.51,-8.76],[-7.34,-8.69],[-6.17,-8.53],[-4.99,-8.24],[-4.4,-8.05],[-1.47,-6.83],[-0.88,-6.68],[-0.29,-6.6],[0.29,-6.6],[0.88,-6.68],[1.47,-6.83],[3.82,-7.81],[4.99,-8.24],[5.58,-8.41],[6.75,-8.62],[7.93,-8.73],[9.1,-8.78],[13.8,-8.8]]]],"29":[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[7.8,-9.9],[6.6,-9.73],[5.4,-9.41],[4.8,-9.17],[3.6,-8.54],[1.8,-7.49],[1.2,-7.23],[0.6,-7.06],[0.0,-7.0],[-0.6,-7.06],[-1.2,-7.23],[-1.8,-7.49],[-3.6,-8.54],[-4.8,-9.17],[-5.4,-9.41],[-6.6,-9.73],[-7.8,-9.9],[-9.0,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-8.51,-8.75],[-7.34,-8.66],[-6.17,-8.46],[-4.99,-8.11],[-4.4,-7.86],[-2.06,-6.61],[-1.47,-6.34],[-0.88,-6.15],[-0.29,-6.04],[0.29,-6.04],[0.88,-6.15],[1.47,-6.34],[2.06,-6.61],[3.82,-7.57],[4.99,-8.11],[5.58,-8.31],[6.75,-8.58],[7.93,-8.72],[9.1,-8.77],[13.8,-8.8]]]]},"fix":[[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.6,-9.97],[8.41,-9.92],[7.24,-9.8],[6.13,-9.58],[5.11,-9.27],[2.81,-8.11],[2.09,-7.82],[1.17,-7.62],[0.06,-7.54],[-1.07,-7.62],[-2.03,-7.82],[-2.79,-8.11],[-5.11,-9.27],[-6.13,-9.58],[-7.24,-9.8],[-8.41,-9.92],[-9.6,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.76],[-7.94,-8.69],[-6.81,-8.55],[-5.74,-8.32],[-4.77,-7.97],[-2.31,-6.84],[-1.52,-6.63],[-0.54,-6.51],[0.52,-6.51],[1.5,-6.63],[2.3,-6.84],[4.77,-7.97],[5.74,-8.32],[6.81,-8.55],[7.94,-8.69],[9.1,-8.76],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.6,-9.97],[8.41,-9.93],[7.24,-9.81],[6.12,-9.61],[5.09,-9.32],[2.74,-8.23],[2.03,-7.97],[1.13,-7.78],[0.06,-7.7],[-1.03,-7.78],[-1.97,-7.97],[-2.72,-8.23],[-5.09,-9.32],[-6.12,-9.61],[-7.24,-9.81],[-8.41,-9.93],[-9.6,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.76],[-7.94,-8.7],[-6.8,-8.57],[-5.73,-8.35],[-4.74,-8.03],[-2.25,-6.97],[-1.48,-6.78],[-0.53,-6.66],[0.51,-6.66],[1.46,-6.78],[2.24,-6.97],[4.74,-8.03],[5.73,-8.35],[6.8,-8.57],[7.94,-8.7],[9.1,-8.76],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.6,-9.98],[8.41,-9.93],[7.24,-9.82],[6.11,-9.64],[5.07,-9.36],[2.67,-8.36],[1.97,-8.11],[1.09,-7.94],[0.05,-7.87],[-1.0,-7.94],[-1.92,-8.11],[-2.65,-8.36],[-5.07,-9.36],[-6.11,-9.64],[-7.24,-9.82],[-8.41,-9.93],[-9.6,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.77],[-7.94,-8.7],[-6.8,-8.58],[-5.72,-8.38],[-4.72,-8.08],[-2.19,-7.1],[-1.43,-6.92],[-0.51,-6.82],[0.49,-6.82],[1.42,-6.92],[2.19,-7.1],[4.72,-8.08],[5.72,-8.38],[6.8,-8.58],[7.94,-8.7],[9.1,-8.77],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.6,-9.98],[7.23,-9.84],[6.1,-9.67],[5.05,-9.41],[1.91,-8.26],[1.05,-8.09],[0.05,-8.03],[-0.97,-8.09],[-1.86,-8.26],[-2.59,-8.49],[-5.05,-9.41],[-6.1,-9.67],[-7.23,-9.84],[-9.6,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.77],[-6.8,-8.6],[-5.7,-8.41],[-4.69,-8.14],[-2.14,-7.23],[-1.39,-7.07],[-0.49,-6.97],[0.48,-6.97],[1.38,-7.07],[2.13,-7.23],[4.69,-8.14],[5.71,-8.42],[6.8,-8.6],[9.1,-8.77],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[7.81,-9.91],[6.66,-9.78],[5.03,-9.46],[1.85,-8.4],[1.02,-8.25],[0.04,-8.2],[-0.94,-8.25],[-1.81,-8.4],[-5.03,-9.46],[-6.1,-9.69],[-7.23,-9.85],[-9.6,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.77],[-6.79,-8.62],[-5.69,-8.45],[-4.67,-8.19],[-2.08,-7.36],[-1.35,-7.21],[-0.48,-7.12],[0.46,-7.12],[1.34,-7.21],[2.08,-7.36],[4.67,-8.19],[5.69,-8.45],[6.79,-8.62],[9.1,-8.77],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[7.81,-9.92],[6.65,-9.8],[5.01,-9.51],[1.79,-8.55],[0.98,-8.41],[0.04,-8.36],[-0.91,-8.41],[-1.75,-8.55],[-5.01,-9.51],[-6.65,-9.8],[-7.81,-9.92],[-9.0,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.77],[-6.79,-8.63],[-5.68,-8.48],[-4.65,-8.25],[-2.03,-7.49],[-1.31,-7.36],[-0.46,-7.27],[0.45,-7.27],[1.3,-7.36],[2.02,-7.49],[4.65,-8.25],[5.68,-8.48],[6.79,-8.63],[9.1,-8.77],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[6.65,-9.82],[4.99,-9.56],[1.73,-8.69],[0.94,-8.57],[0.04,-8.52],[-0.88,-8.57],[-1.7,-8.69],[-4.99,-9.56],[-6.65,-9.82],[-9.0,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.78],[-6.79,-8.65],[-5.67,-8.51],[-4.62,-8.3],[-1.97,-7.62],[-1.26,-7.5],[-0.44,-7.43],[0.43,-7.43],[1.25,-7.5],[1.97,-7.62],[4.62,-8.3],[5.67,-8.51],[6.79,-8.65],[9.1,-8.78],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.97],[6.64,-9.84],[4.97,-9.61],[1.67,-8.84],[0.9,-8.73],[0.03,-8.69],[-0.85,-8.73],[-1.64,-8.84],[-4.97,-9.61],[-6.64,-9.84],[-9.0,-9.97],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.78],[-6.78,-8.67],[-5.66,-8.54],[-4.6,-8.36],[-1.92,-7.75],[-1.22,-7.64],[-0.43,-7.58],[0.42,-7.58],[1.91,-7.75],[4.6,-8.36],[5.66,-8.54],[6.78,-8.67],[9.1,-8.78],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.98],[6.64,-9.86],[4.95,-9.66],[1.61,-8.98],[0.86,-8.89],[0.03,-8.85],[-0.82,-8.89],[-1.59,-8.98],[-4.95,-9.66],[-6.64,-9.86],[-9.0,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.78],[-6.78,-8.68],[-4.57,-8.41],[-1.18,-7.79],[0.4,-7.73],[1.86,-7.88],[4.57,-8.41],[6.78,-8.68],[9.1,-8.78],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.98],[6.63,-9.88],[4.93,-9.71],[1.56,-9.13],[0.02,-9.02],[-1.53,-9.13],[-4.93,-9.71],[-6.63,-9.88],[-9.0,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.78],[-6.78,-8.7],[-4.55,-8.47],[-1.14,-7.93],[0.38,-7.88],[1.8,-8.02],[5.09,-8.54],[6.78,-8.7],[9.1,-8.78],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.98],[6.63,-9.9],[4.9,-9.76],[1.5,-9.27],[0.02,-9.18],[-1.48,-9.27],[-4.9,-9.76],[-6.63,-9.9],[-9.0,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.79],[-6.77,-8.72],[-4.52,-8.52],[-1.09,-8.08],[0.37,-8.04],[1.74,-8.15],[4.52,-8.52],[6.77,-8.72],[9.1,-8.79],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.99],[6.62,-9.92],[4.88,-9.8],[1.44,-9.42],[0.02,-9.34],[-1.42,-9.42],[-4.88,-9.8],[-6.62,-9.92],[-9.0,-9.99],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-9.1,-8.79],[-6.77,-8.73],[-4.5,-8.58],[-1.05,-8.22],[0.35,-8.19],[1.69,-8.28],[4.5,-8.58],[6.77,-8.73],[9.1,-8.79],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[9.0,-9.99],[6.62,-9.94],[4.86,-9.85],[1.38,-9.56],[0.01,-9.51],[-1.37,-9.56],[-4.86,-9.85],[-6.62,-9.94],[-9.0,-9.99],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-6.76,-8.75],[-4.48,-8.63],[-1.01,-8.37],[0.34,-8.34],[6.76,-8.75],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[6.61,-9.96],[0.01,-9.67],[-6.61,-9.96],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-6.76,-8.77],[-0.97,-8.51],[0.32,-8.49],[6.76,-8.77],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[6.61,-9.98],[0.0,-9.84],[-6.61,-9.98],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[-6.76,-8.78],[0.31,-8.65],[6.76,-8.78],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]],[[[[-15.0,10.0],[15.0,10.0],[15.0,-10.0],[-15.0,-10.0]],[[13.8,8.8],[-13.8,8.8],[-13.8,-8.8],[13.8,-8.8]]]]],"n_fix":15,"overhang":[[[[-6.99,-10.0],[-5.95,-9.79],[-5.33,-9.59],[-4.71,-9.35],[-3.66,-8.8],[3.66,-8.8],[4.71,-9.35],[5.33,-9.59],[5.95,-9.79],[6.99,-10.0]]]],"without":{"overhang_mm2":8.1,"capacity_ml":2.3},"with_":{"overhang_mm2":0.0,"capacity_ml":5.2}};</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+{
+const D = DATA, K = D.K, N = D.n, H = D.layer_h, END = N + 1;
+const $ = id => document.getElementById(id);
+$("capL").textContent = D.without.capacity_ml + " ml";
+$("capR").textContent = D.with_.capacity_ml + " ml";
+$("ovL").textContent = D.without.overhang_mm2 + " mm² of a new layer printed over air (limit 6)";
+
+const fig = $("fig"), cv = $("cv");
+const renderer = new THREE.WebGLRenderer({canvas: cv, antialias: true, alpha: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setScissorTest(true);
+const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 500);
+camera.position.set(22, 30, 46);
+const controls = new THREE.OrbitControls(camera, cv);
+controls.target.set(0, 4.5, 0);
+controls.enableDamping = true;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 7;
+controls.minDistance = 25; controls.maxDistance = 110;
+controls.addEventListener("start", () => { controls.autoRotate = false; $("spin").checked = false; });
+
+const C = h => new THREE.Color(h);
+const NEUTRAL = C("#9aa8bd"), RED = C("#dc2626"), AMBER = C("#f59e0b"), VIOLET = C("#7c3aed"), TEAL = C("#0f9d8a");
+const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const zone = (x, y) => smooth(10.5, 8.5, Math.abs(x)) * smooth(-4.5, -6.5, y);
+
+function layerMesh(polys, i, col, k) {
+  const shapes = polys.map(rings => {
+    const s = new THREE.Shape(rings[0].map(p => new THREE.Vector2(p[0], p[1])));
+    rings.slice(1).forEach(h => s.holes.push(new THREE.Path(h.map(p => new THREE.Vector2(p[0], p[1])))));
+    return s;
+  });
+  const g = new THREE.ExtrudeGeometry(shapes, {depth: H * 0.9 * (k || 1), bevelEnabled: false, curveSegments: 1});
+  const pos = g.attributes.position, cols = new Float32Array(pos.count * 3);
+  const shade = i % 2 ? 1.0 : 0.93, base = NEUTRAL.clone().multiplyScalar(shade);
+  for (let v = 0; v < pos.count; v++) {
+    const w = col ? zone(pos.getX(v), pos.getY(v)) : 0;
+    const c = base.clone().lerp(col || base, w);
+    cols[v * 3] = c.r; cols[v * 3 + 1] = c.g; cols[v * 3 + 2] = c.b;
+  }
+  g.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.55, metalness: 0}));
+  m.position.z = i * H;
+  m.visible = false;
+  return m;
+}
+
+function makeScene(side) {
+  const scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8090a8, 0.85));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(-20, 40, 30); scene.add(sun);
+  const part = new THREE.Group(); part.rotation.x = -Math.PI / 2; scene.add(part);
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(40, 30, 0.6), new THREE.MeshStandardMaterial({color: 0xdfe5ee, roughness: 0.9}));
+  plate.position.z = -0.3; part.add(plate);
+  const grid = new THREE.GridHelper(40, 20, 0xc3ccd9, 0xc3ccd9); grid.rotation.x = Math.PI / 2; grid.position.z = 0.01;
+  grid.scale.set(1, 1, 30 / 40); part.add(grid);
+  const L = {base: [], dent: {}, rest: []};
+  for (let i = 0; i < K; i++) { L.base.push(layerMesh(D.nominal[i], i, null)); part.add(L.base[i]); }
+  for (const k in D.dented) { const m = layerMesh(D.dented[k], +k, RED); L.dent[k] = m; part.add(m); }
+  for (let j = 0; j < N - K; j++) {
+    let m;
+    if (side === "L") m = layerMesh(D.nominal[K + j], K + j, j === 0 ? RED : null);
+    else m = layerMesh(D.fix[j], K + j, j < D.n_fix ? AMBER.clone().lerp(VIOLET, j / (D.n_fix - 1)) : TEAL.clone().lerp(NEUTRAL, 0.35));
+    L.rest.push(m); part.add(m);
+  }
+  if (side === "L" && D.overhang.length) {
+    const hang = layerMesh(D.overhang, K, RED, 1.15);
+    hang.material = new THREE.MeshStandardMaterial({color: 0xff2d2d, emissive: 0x9b0000, roughness: 0.4});
+    L.hang = hang; part.add(hang);
+  }
+  return {scene, L};
+}
+const sides = [makeScene("L"), makeScene("R")];
+
+let step = 0, playing = true, speed = 1, shown = -1;
+function apply(s) {
+  const n = Math.floor(s + 1e-6);
+  if (n === shown) return;
+  shown = n;
+  const dented = n >= K + 1;
+  for (const {L} of sides) {
+    L.base.forEach((m, i) => m.visible = i < Math.min(n, K) && !(dented && L.dent[i]));
+    for (const k in L.dent) L.dent[k].visible = dented;
+    L.rest.forEach((m, j) => m.visible = n - K - 1 > j);
+    if (L.hang) L.hang.visible = n - K - 1 > 0;
+  }
+  $("lnum").textContent = n <= K ? n : n === K + 1 ? K : Math.min(N, n - 1);
+  $("phase").textContent = n < K ? `printing layer ${Math.max(n, 1)} of ${N}` : n === K ? "paused at layer 30"
+    : n === K + 1 ? "paused · front wall dented 3 mm" : n >= END ? "finished" : `printing layer ${n - 1} of ${N}`;
+  const done = n >= END;
+  $("vL").classList.toggle("wait", !done); $("vR").classList.toggle("wait", !done);
+}
+
+function size() {
+  const w = fig.clientWidth, h = fig.clientHeight;
+  renderer.setSize(w, h, false);
+  const wide = w > 700;
+  camera.aspect = wide ? (w / 2) / h : w / (h / 2);
+  camera.updateProjectionMatrix();
+  return wide;
+}
+const ro = new ResizeObserver(size); ro.observe(fig);
+
+const bg = () => getComputedStyle(fig.parentElement).backgroundColor;
+let last = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - last) / 1000); last = t;
+  if (playing) {
+    const slow = step >= K && step < K + 2 ? 0.22 : 1;
+    step = Math.min(END, step + dt * 14 * speed * slow);
+    $("scrub").value = step;
+    if (step >= END) { playing = false; $("play").textContent = "Play"; }
+  }
+  apply(step);
+  controls.update();
+  const w = fig.clientWidth, h = fig.clientHeight, wide = w > 700;
+  renderer.setClearColor(new THREE.Color(bg()), 1);
+  sides.forEach((s, i) => {
+    const vp = wide ? [i * w / 2, 0, w / 2, h] : [0, (1 - i) * h / 2, w, h / 2];
+    renderer.setViewport(...vp); renderer.setScissor(...vp);
+    renderer.render(s.scene, camera);
+  });
+  requestAnimationFrame(frame);
+}
+size(); apply(0);
+requestAnimationFrame(frame);
+
+$("play").addEventListener("click", () => {
+  if (step >= END) step = 0;
+  playing = !playing; $("play").textContent = playing ? "Pause" : "Play";
+});
+$("restart").addEventListener("click", () => { step = 0; shown = -1; playing = true; $("play").textContent = "Pause"; });
+$("scrub").addEventListener("input", e => { step = +e.target.value; playing = false; $("play").textContent = "Play"; });
+document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
+  speed = +b.dataset.s;
+  document.querySelectorAll(".seg button").forEach(x => x.setAttribute("aria-pressed", x === b));
+}));
+$("spin").addEventListener("change", e => { controls.autoRotate = e.target.checked; });
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) { controls.autoRotate = false; $("spin").checked = false; }
+// recording hook (video export): set the build step and the camera's turn around the tray
+const sph0 = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+window.__tray = {set(s, turn) {
+  playing = false; controls.autoRotate = false; controls.enableDamping = false; step = s;
+  const sp = sph0.clone(); sp.theta += turn;
+  camera.position.copy(new THREE.Vector3().setFromSpherical(sp).add(controls.target)); camera.lookAt(controls.target);
+}};
+}
+</script>
+</body>
+</html>

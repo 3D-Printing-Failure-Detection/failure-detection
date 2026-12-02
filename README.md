@@ -84,6 +84,15 @@ Known limits:
 - The P1S ignores the laptop's start command, so a person starts the uploaded file.
 - The chamber camera is too far away and too side-on to measure a 3 mm dent, so the dent is typed in.
 
+![The real run: gpt-5.4-mini writes the G-code of the 15 fix layers; each layer is read back and compared with the plan](docs/media/llm-writes-repair.gif)
+
+![The real tray, dented at the pause and then finished with the LLM's correction](docs/media/real-tray-dent-and-fix.jpg)
+
+The same dent with and without the agent, in 3D: the
+[project website](https://3d-printing-failure-detection.github.io/failure-detection/) (interactive,
+source in [`docs/index.html`](docs/index.html)) or the
+[10 s video](docs/media/with-without-agent-3d.mp4).
+
 Guides:
 - [recovery/agent/README.md](recovery/agent/README.md): how the agent works.
 - [recovery/agent/PRINTER_TEST.md](recovery/agent/PRINTER_TEST.md): steps for the person at the printer.
@@ -105,6 +114,7 @@ python -m recovery.cli agent --part parts/print/water-tray/water-tray.yaml --den
 | `recovery/` | The library they use: the simulated P1S (`p1s_view.py`), the agent (`agent/`), the dent detector (`models/dent.py`), function checks (`geometry/spec.py`), G-code handling (`gcode.py`), and the P1S connection (`printer/bambu.py`) |
 | `parts/` | Part descriptions (shape plus what the part must do): water tray, cup, mug, and more |
 | `tests/` | `python -m pytest tests -q` |
+| `docs/` | The project website (interactive 3D of the dent test) and the real-printer media |
 
 Older experiments are kept on the [`sandbox`](https://github.com/3D-Printing-Failure-Detection/failure-detection/tree/sandbox) branch, and nothing was lost from history:
 - the top-down camera rig and the boundary and temporal models;
