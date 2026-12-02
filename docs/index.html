@@ -22,7 +22,7 @@ html{scroll-padding-top:72px;scroll-behavior:smooth}
 html,body{margin:0}
 body{background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,"Avenir Next",system-ui,sans-serif;overflow-x:clip}
 a{color:var(--violet)}
-img{max-width:100%;display:block}
+img{max-width:100%;height:auto;display:block}
 .top{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
 .top .in{max-width:1240px;margin:0 auto;padding:10px max(4vw,16px);display:flex;align-items:center;gap:20px;flex-wrap:wrap}
 .brand{font-weight:800;font-size:17px;color:var(--ink);text-decoration:none;margin-right:auto}
@@ -76,7 +76,7 @@ label.spin input{width:18px;height:18px;accent-color:var(--violet)}
 .bad{border-color:var(--red);background:var(--redbg)}.bad h3,.bad .big{color:var(--red)}
 .good{border-color:var(--teal);background:var(--tealbg)}.good h3,.good .big{color:var(--teal)}
 .note{color:var(--muted);font-size:13px;margin:14px 2px 0}
-.two{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:clamp(18px,3vw,36px);align-items:start}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(18px,3vw,36px);align-items:start}
 .media{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
 figure{margin:0}figcaption{font-size:14px;color:var(--sub);margin-top:8px}
 ul.facts{padding-left:18px;margin:10px 0}ul.facts li{margin:6px 0}
@@ -152,11 +152,11 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-bet
 
 <section id="real"><div class="wrap">
   <h2>On the real printer</h2>
-  <div class="two">
-    <figure><div class="media"><img src="media/llm-writes-repair.gif" alt="gpt-5.4-mini writing the G-code of 15 fix layers, each drawn on the dented wall and checked" loading="lazy" width="1280" height="720"></div>
-      <figcaption>The real run: gpt-5.4-mini writes each fix layer's G-code, and our parser reads it back and compares it with the plan.</figcaption></figure>
+  <figure><div class="media"><img src="media/llm-writes-repair.gif" alt="gpt-5.4-mini writing the G-code of 15 fix layers, each drawn on the dented wall and checked" width="1280" height="720"></div>
+    <figcaption>The real run: gpt-5.4-mini writes each fix layer's G-code, and our parser reads it back and compares it with the plan.</figcaption></figure>
+  <div class="two photos">
     <div>
-      <p>The same agent ran end to end on a Bambu P1S with the water tray. A person paused the print, dented the wall with a hot tool and typed in the dent. The agent then uploaded corrected layers.</p>
+      <p style="margin-top:0">The same agent ran end to end on a Bambu P1S with the water tray. A person paused the print, dented the wall with a hot tool and typed in the dent. The agent then uploaded corrected layers.</p>
       <ul class="facts">
         <li><b>15 of 15</b> fix layers written by gpt-5.4-mini, each passing the safety check on the first try</li>
         <li>read back, each matched the plan at <b>99.4 to 99.6%</b></li>
@@ -169,9 +169,9 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-bet
         <li>The chamber camera is too far away and side-on to measure a 3 mm dent, so the dent is typed in.</li>
       </ul>
     </div>
+    <figure><div class="media"><img src="media/real-tray-dent-and-fix.jpg" alt="The real blue PLA tray: dented at the pause, and after the LLM's correction, side and top views" loading="lazy" width="1444" height="1084"></div>
+      <figcaption>The printed tray, dented at the pause (left) and finished with the LLM's correction (right).</figcaption></figure>
   </div>
-  <figure class="photos"><div class="media"><img src="media/real-tray-dent-and-fix.jpg" alt="The real blue PLA tray: dented at the pause, and after the LLM's correction, side and top views" loading="lazy" width="1444" height="1084"></div>
-    <figcaption>The printed tray, dented at the pause (left) and finished with the LLM's correction (right).</figcaption></figure>
 </div></section>
 
 <section id="how"><div class="wrap">
