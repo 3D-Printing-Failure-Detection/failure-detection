@@ -34,6 +34,7 @@ and writes the repair.
 |---|---|
 | [`videos/real_to_sim_to_real.mp4`](videos/real_to_sim_to_real.mp4) | The detection pipeline: real recordings → why the first sim failed → matching the sim → 8,000 sim samples → training → the model watching real test videos live → results |
 | [`videos/print_fail_recover.mp4`](videos/print_fail_recover.mp4) | The whole loop in five steps: **you print → failure → our model detects → the LLM steps in → recovered**. A water tray is dented at layer 30. Carrying on, it leaks. With the LLM's new G-code, it holds water. Ends with the 100-failure results |
+| [`videos/clips/real_detection_live.mp4`](videos/clips/real_detection_live.mp4) | 19 s clip: the sim-trained model watching two real prints it has never seen. It alarms 4 s after the spaghetti starts on the failing print and stays quiet on the good one (cut from `real_to_sim_to_real.mp4`, 44.0-62.8 s) |
 | [`videos/clips/agent_catches_failure.mp4`](videos/clips/agent_catches_failure.mp4) | 24 s clip of the key moment: the dent → our model detects it and predicts a leak → the LLM decides, plans and writes the new G-code (cut from `print_fail_recover.mp4`, 12.0-36.2 s) |
 
 ---
