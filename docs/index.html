@@ -35,6 +35,8 @@ section{padding-block:clamp(28px,4vw,56px);border-top:1px solid var(--line)}
 section:first-of-type{border-top:0}
 h1{font-weight:800;font-size:clamp(32px,4.6vw,52px);line-height:1.05;letter-spacing:-.02em;margin:0 0 12px;text-wrap:balance;max-width:20ch}
 h2{font-weight:800;font-size:clamp(26px,3vw,34px);line-height:1.1;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+.authors{font-weight:700;font-size:17px;margin:0 0 2px;color:var(--ink)}.authors sup,.eq sup{color:var(--violet);font-weight:800}
+.eq{font-size:13px;color:var(--sub);margin:0 0 16px}
 .lede{color:var(--sub);margin:0 0 18px;max-width:68ch;font-size:17px}
 .btns{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:22px}
 .btn2{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;border-radius:9px;border:1px solid var(--line);color:var(--ink);text-decoration:none;font-weight:700;font-size:14px}
@@ -107,6 +109,8 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:10px 24px;justify-content:space-bet
 <main>
 <section><div class="wrap">
   <h1>When a 3D print fails halfway, rewrite the rest so the part still works</h1>
+  <p class="authors">Srivathsan Badrinarayanan<sup>*</sup>, Sohum Goel<sup>*</sup>, Omar Khan<sup>*</sup>, Ishaan Mahajan<sup>*</sup>, Akshara NS<sup>*</sup></p>
+  <p class="eq"><sup>*</sup>Equal contribution</p>
   <p class="lede">The printer's camera catches the failure. Our checks predict whether the finished part would still do its job. An LLM agent then resumes, stops, or writes new G-code for the remaining layers, and every line it writes is checked before it reaches the printer. Built for the Bambu Lab P1S, with a matched MuJoCo simulation.</p>
   <div class="btns"><a class="gh" href="https://github.com/3D-Printing-Failure-Detection/failure-detection">View the code on GitHub</a><a class="btn2" href="#real">See the real print</a></div>
   <div class="figs">
